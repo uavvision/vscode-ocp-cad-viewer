@@ -121,6 +121,33 @@
             "description": "cadquery or build123d"
           }
         ]
+      },
+      {
+        "command": "ocpCadViewer.openStepFile",
+        "title": "OCP CAD Viewer: Open STEP / Assembly in 3D Viewer"
+      },
+      {
+        "command": "ocpCadViewer.copySelectionForAi",
+        "title": "OCP CAD Viewer: Copy 3D Selection for AI Chat",
+        "icon": {
+          "light": "resources/light/paste.svg",
+          "dark": "resources/dark/paste.svg"
+        }
+      }
+    ],
+    "customEditors": [
+      {
+        "viewType": "ocpCadViewer.stepPreview",
+        "displayName": "OCP CAD 3D Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.step"
+          },
+          {
+            "filenamePattern": "*.stp"
+          }
+        ],
+        "priority": "default"
       }
     ],
     "viewsContainers": {
@@ -189,6 +216,18 @@
         {
           "command": "ocpCadViewer.output",
           "when": "view == ocpCadStatus",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ocpCadViewer.copySelectionForAi",
+          "when": "view == ocpCadStatus",
+          "group": "navigation@0"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "ocpCadViewer.openStepFile",
+          "when": "resourceExtname == .step || resourceExtname == .stp || resourceFilename =~ /\\.assembly\\.ya?ml$/",
           "group": "navigation@1"
         }
       ],
@@ -784,6 +823,12 @@
           "default": 250,
           "description": "Delay until autostart tries to refresh viewer and library manager at VS Code start (default: 250)",
           "order": 63
+        },
+        "OcpCadViewer.studio.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the cad-studio CLI executable used to open STEP and *.assembly.yaml files (leave blank for auto-detection)",
+          "order": 64
         }
       }
     }

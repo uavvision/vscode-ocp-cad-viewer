@@ -73,6 +73,7 @@ export class OCPCADController {
     // would fail on it. An empty object is the honest answer instead: no
     // viewer has reported anything changed yet.
     viewer_message: Record<string, any> = {};
+    activeFile: string | undefined = undefined;
     splash: boolean = true;
     private backendHasRegistered = false;
     // The settings the open viewer was started with or last sent, so that a
@@ -93,6 +94,28 @@ export class OCPCADController {
 
     public isStarted(): boolean {
         return serverStarted;
+    }
+
+    public setActiveFile(filePath: string | undefined): void {
+        this.activeFile = filePath;
+    }
+
+    public getSelectionContext(): {
+        activeFile?: string;
+        selectedShapeIDs: string[];
+        selectedText: string;
+        port: number;
+    } {
+        const text =
+            typeof this.viewer_message?.text === "object" && this.viewer_message.text !== null
+                ? this.viewer_message.text
+                : {};
+        return {
+            activeFile: this.activeFile,
+            selectedShapeIDs: Array.isArray(text.selectedShapeIDs) ? text.selectedShapeIDs : [],
+            selectedText: typeof text.selectedText === "string" ? text.selectedText : "",
+            port: this.port
+        };
     }
 
     public async logo() {
@@ -299,7 +322,20 @@ export class OCPCADController {
                         if (messageType === "C") {
                             var cmd = JSON.parse(data);
                             if (cmd === "status") {
-                                socket.send(JSON.stringify(this.viewer_message));
+                                const msg = this.viewer_message ?? {};
+                                const existingText =
+                                    typeof msg.text === "object" && msg.text !== null
+                                        ? msg.text
+                                        : {};
+                                const reply = {
+                                    ...msg,
+                                    command: msg.command ?? "status",
+                                    text: {
+                                        ...existingText,
+                                        ...(this.activeFile ? { activeFile: this.activeFile } : {})
+                                    }
+                                };
+                                socket.send(JSON.stringify(reply));
                             } else if (cmd === "config") {
                                 socket.send(JSON.stringify(this.config()));
                             } else if (cmd.type === "screenshot") {

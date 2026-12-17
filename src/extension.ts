@@ -52,6 +52,12 @@ import { createDemoFile } from "./demo";
 
 import { updateState, getConnctionFile, getConfigFile, removeOldLockfile } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
+import {
+    STEP_VIEW_TYPE,
+    StepCustomEditorProvider,
+    copySelectionForAi,
+    openCadFileInViewer
+} from "./stepOpener";
 
 function check_upgrade(libraryManager: LibraryManagerProvider) {
     const ocp_vscode_lib = libraryManager.installed["ocp_vscode"];
@@ -872,6 +878,26 @@ export async function activate(context: vscode.ExtensionContext) {
             OCPCADViewer.revive(webviewPanel, context.extensionUri);
         }
     });
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand("ocpCadViewer.openStepFile", async (uri?: vscode.Uri) => {
+            await openCadFileInViewer(uri, () => controller);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand("ocpCadViewer.copySelectionForAi", async () => {
+            await copySelectionForAi(controller);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.window.registerCustomEditorProvider(
+            STEP_VIEW_TYPE,
+            new StepCustomEditorProvider(() => controller),
+            { supportsMultipleEditorsPerDocument: false }
+        )
+    );
 
     extension.exports.settings.onDidChangeExecutionDetails(() => {
         onInterpreterChange("Python extension");
