@@ -5,6 +5,10 @@
 PYCACHE := $(shell find . -name '__pycache__')
 EGGS := $(wildcard *.egg-info)
 CURRENT_VERSION := $(shell awk '/current_version =/ {print substr($$3, 2, length($$3)-2)}' pyproject.toml)
+NODE22_BIN := $(HOME)/.local/share/node22/bin
+ifneq ($(wildcard $(NODE22_BIN)/node),)
+export PATH := $(NODE22_BIN):$(PATH)
+endif
 
 # https://github.com/jupyter/nbconvert/issues/637
 
@@ -36,17 +40,20 @@ dist: clean
 	# to be made here were for the standalone, which is `ocp_viewer` now.
 
 	@python -m build -n
-	vsce package --yarn
+	./node_modules/.bin/vsce package --yarn
 	@ls -l dist/
 
 
-vsix: dist
+vsix:
 	@echo Version: $(CURRENT_VERSION)
-	vsce package --yarn
-	@ls -l *.vsix
+	yarn install --frozen-lockfile
+	yarn run compile
+	./node_modules/.bin/vsce package --yarn
+	@ls -l ocp-cad-viewer-$(CURRENT_VERSION).vsix
 
 install-vsix: vsix
-	code --uninstall-extension bernhard-42.ocp-cad-viewer
+	-code --uninstall-extension bernhard-42.ocp-cad-viewer
+	-code --uninstall-extension uavvision.ocp-cad-viewer
 	code --install-extension ocp-cad-viewer-$(CURRENT_VERSION).vsix
 	
 release:

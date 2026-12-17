@@ -1,12 +1,12 @@
 {
   "name": "ocp-cad-viewer",
-  "displayName": "OCP CAD Viewer",
+  "displayName": "OCP CAD Viewer (UAVision)",
   "description": "An integrated OCP CAD viewer for CadQuery and build123d",
   "version": "4.4.0",
-  "publisher": "bernhard-42",
+  "publisher": "uavvision",
   "icon": "resources/ocp-logo.png",
   "license": "Apache-2.0",
-  "repository": "https://github.com/bernhard-42/vscode-ocp-cad-viewer",
+  "repository": "https://github.com/uavvision/vscode-ocp-cad-viewer",
   "engines": {
     "vscode": "^1.85.0"
   },
