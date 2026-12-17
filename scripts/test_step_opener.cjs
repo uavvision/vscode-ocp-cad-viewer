@@ -68,7 +68,7 @@ const html = buildStepPreviewHtml('/tmp/a<script>"b.step', "vscode-webview://src
 assert.ok(html.includes("Content-Security-Policy"));
 assert.ok(html.includes("script-src 'nonce-NONCE123'"));
 assert.ok(html.includes('<script nonce="NONCE123">'));
-assert.ok(!html.includes("<script>alert"));
+assert.ok(!html.includes("<script>"));
 assert.ok(html.includes("&lt;script&gt;&quot;b.step"));
 
 console.log("stepOpener unit tests passed");

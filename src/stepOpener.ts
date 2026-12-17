@@ -140,9 +140,9 @@ export async function openCadFileInViewer(
     if (!wasStarted) {
         await vscode.commands.executeCommand("ocpCadViewer.ocpCadViewer");
         controller = getController();
-        if (controller) {
-            await controller.waitForReady(5000);
-        }
+    }
+    if (controller) {
+        await controller.waitForReady(5000);
     }
 
     if (!controller || !controller.isStarted()) {

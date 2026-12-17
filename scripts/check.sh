@@ -10,7 +10,7 @@
 set -uo pipefail
 
 # ---- repo-specific ----------------------------------------------------------------------------
-WATCHED=(src ocp_vscode package.json tsconfig.json pyproject.toml yarn.lock .vscodeignore)
+WATCHED=(src ocp_vscode package.json tsconfig.json pyproject.toml yarn.lock .vscodeignore scripts/test_step_opener.cjs)
 
 check_manifest() {
     python3 -c '
