@@ -227,7 +227,7 @@
       "explorer/context": [
         {
           "command": "ocpCadViewer.openStepFile",
-          "when": "resourceExtname == .step || resourceExtname == .stp || resourceFilename =~ /\\.assembly\\.ya?ml$/",
+          "when": "resourceFilename =~ /\\.(step|stp|assembly\\.ya?ml)$/i",
           "group": "navigation@1"
         }
       ],

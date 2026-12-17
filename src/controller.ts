@@ -75,6 +75,9 @@ export class OCPCADController {
     viewer_message: Record<string, any> = {};
     activeFile: string | undefined = undefined;
     splash: boolean = true;
+    private webviewReady = false;
+    private webviewReadyResolve: (() => void) | undefined;
+    private webviewReadyPromise: Promise<void>;
     private backendHasRegistered = false;
     // The settings the open viewer was started with or last sent, so that a
     // change of the settings sends only what changed: sending all of them would
@@ -90,10 +93,23 @@ export class OCPCADController {
         this.port = port;
         this.statusController = statusController;
         this.statusBarItem = statusBarItem;
+        this.webviewReadyPromise = new Promise<void>((resolve) => {
+            this.webviewReadyResolve = resolve;
+        });
     }
 
     public isStarted(): boolean {
         return serverStarted;
+    }
+
+    public async waitForReady(timeoutMs = 5000): Promise<boolean> {
+        if (this.webviewReady) {
+            return true;
+        }
+        return await Promise.race([
+            this.webviewReadyPromise.then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs))
+        ]);
     }
 
     public setActiveFile(filePath: string | undefined): void {
@@ -265,6 +281,8 @@ export class OCPCADController {
                             output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
                         } else if (msg.command === "started") {
                             this.logo();
+                            this.webviewReady = true;
+                            this.webviewReadyResolve?.();
                             output.info("OCPCADController.start: Logo displayed ...");
                         } else {
                             output.info("OCPCADController.start: " + msg.text);
@@ -342,6 +360,12 @@ export class OCPCADController {
                                 this.view?.postMessage(JSON.stringify(cmd));
                             } else if (cmd.type === "set_relative_time") {
                                 this.view?.postMessage(JSON.stringify(cmd));
+                            } else if (cmd.type === "set_active_file") {
+                                this.activeFile =
+                                    typeof cmd.path === "string" && cmd.path.trim()
+                                        ? cmd.path
+                                        : undefined;
+                                socket.send(JSON.stringify({ ok: true }));
                             }
                         } else if (messageType === "D") {
                             output.debug("OCPCADController.messages: Received a new model");

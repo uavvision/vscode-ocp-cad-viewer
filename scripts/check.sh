@@ -36,6 +36,10 @@ check_python() {
     python3 -m py_compile ocp_vscode/*.py
 }
 
+check_unit() {
+    node scripts/test_step_opener.cjs
+}
+
 check_vsix() {
     ./node_modules/.bin/vsce package --yarn
 }
@@ -43,6 +47,7 @@ check_vsix() {
 steps() {
     run_step manifest 20 check_manifest
     run_step compile 60 check_compile
+    run_step unit-tests 40 check_unit
     run_step py-syntax 40 check_python
 }
 

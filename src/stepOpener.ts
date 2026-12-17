@@ -4,8 +4,8 @@
 */
 
 import * as vscode from "vscode";
+import * as crypto from "crypto";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -16,143 +16,74 @@ const execFileAsync = promisify(execFile);
 
 export const STEP_VIEW_TYPE = "ocpCadViewer.stepPreview";
 
-export function resolveCadStudioCli(): string {
-    const configured = vscode.workspace
-        .getConfiguration("OcpCadViewer.studio")
-        .get<string>("cliPath", "")
-        .trim();
-    if (configured && fs.existsSync(configured)) {
+export function resolveCadStudioCli(
+    configuredPath?: string,
+    workspacePaths?: string[],
+    existsFn: (p: string) => boolean = fs.existsSync
+): string {
+    const configured = (
+        configuredPath !== undefined
+            ? configuredPath
+            : vscode.workspace
+                  .getConfiguration("OcpCadViewer.studio")
+                  .get<string>("cliPath", "")
+    ).trim();
+
+    if (configured) {
+        if (!existsFn(configured)) {
+            throw new Error(
+                `Configured OcpCadViewer.studio.cliPath does not exist: ${configured}`
+            );
+        }
         return configured;
     }
 
-    const candidates: string[] = [];
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-        candidates.push(path.join(folder.uri.fsPath, ".venv", "bin", "cad-studio"));
-        candidates.push(
-            path.join(folder.uri.fsPath, "..", "cad-studio", ".venv", "bin", "cad-studio")
-        );
-    }
-    candidates.push(
-        path.join(os.homedir(), "Code", "Projects", "cad-studio", ".venv", "bin", "cad-studio")
-    );
-
-    for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
-            return candidate;
+    const roots =
+        workspacePaths ?? (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    for (const root of roots) {
+        const direct = path.join(root, ".venv", "bin", "cad-studio");
+        if (existsFn(direct)) {
+            return direct;
+        }
+        const sibling = path.join(root, "..", "cad-studio", ".venv", "bin", "cad-studio");
+        if (existsFn(sibling)) {
+            return sibling;
         }
     }
     return "cad-studio";
 }
 
-export async function openCadFileInViewer(
-    uri: vscode.Uri | undefined,
-    getController: () => OCPCADController | undefined
-): Promise<void> {
-    const targetUri = uri ?? vscode.window.activeTextEditor?.document.uri;
-    if (!targetUri) {
-        vscode.window.showWarningMessage("No STEP or *.assembly.yaml file selected.");
-        return;
-    }
-
-    let controller = getController();
-    const wasStarted = controller?.isStarted() ?? false;
-    if (!wasStarted) {
-        await vscode.commands.executeCommand("ocpCadViewer.ocpCadViewer");
-        controller = getController();
-        // Give the webview a brief moment to complete its initial handshake
-        await new Promise((resolve) => setTimeout(resolve, 600));
-    }
-
-    if (!controller || !controller.isStarted()) {
-        vscode.window.showErrorMessage("OCP CAD Viewer failed to start.");
-        return;
-    }
-
-    const filePath = targetUri.fsPath;
-    controller.setActiveFile(filePath);
-    const cli = resolveCadStudioCli();
-    const args = ["show", filePath, "--port", String(controller.port), "--reset-camera", "ISO"];
-    output.info(`stepOpener: running ${cli} ${args.join(" ")}`);
-
-    await vscode.window.withProgress(
-        {
-            location: vscode.ProgressLocation.Notification,
-            title: `Loading ${path.basename(filePath)} in OCP CAD Viewer...`,
-            cancellable: false
-        },
-        async () => {
-            try {
-                const { stdout, stderr } = await execFileAsync(cli, args, {
-                    maxBuffer: 16 * 1024 * 1024
-                });
-                if (stdout.trim()) {
-                    output.debug(`stepOpener stdout: ${stdout.trim()}`);
-                }
-                if (stderr.trim()) {
-                    output.debug(`stepOpener stderr: ${stderr.trim()}`);
-                }
-            } catch (err: any) {
-                const detail = err?.stderr || err?.message || String(err);
-                output.error(`stepOpener failed: ${detail}`);
-                vscode.window.showErrorMessage(
-                    `Failed to open ${path.basename(filePath)} via cad-studio (${cli}): ${detail}`
-                );
-            }
-        }
-    );
+export function formatSelectionContext(ctx: {
+    activeFile?: string;
+    selectedShapeIDs: string[];
+    selectedText: string;
+    port: number;
+}): string {
+    return ["```json", JSON.stringify(ctx, null, 2), "```"].join("\n");
 }
 
-export async function copySelectionForAi(controller: OCPCADController | undefined): Promise<void> {
-    if (!controller || !controller.isStarted()) {
-        vscode.window.showWarningMessage("OCP CAD Viewer is not running.");
-        return;
-    }
-    const ctx = controller.getSelectionContext();
-    const lines = ["```json", JSON.stringify(ctx, null, 2), "```"];
-    await vscode.env.clipboard.writeText(lines.join("\n"));
-    const summary =
-        ctx.selectedShapeIDs.length > 0
-            ? `${ctx.selectedShapeIDs.length} selected shape(s)`
-            : ctx.activeFile
-              ? path.basename(ctx.activeFile)
-              : `port ${ctx.port}`;
-    vscode.window.showInformationMessage(`Copied 3D CAD context for AI chat (${summary}).`);
-}
-
-class StepDocument implements vscode.CustomDocument {
-    constructor(public readonly uri: vscode.Uri) {}
-    dispose(): void {}
-}
-
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
     return text
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 }
 
-export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProvider<StepDocument> {
-    constructor(private readonly getController: () => OCPCADController | undefined) {}
-
-    openCustomDocument(uri: vscode.Uri): StepDocument {
-        return new StepDocument(uri);
-    }
-
-    async resolveCustomEditor(
-        document: StepDocument,
-        webviewPanel: vscode.WebviewPanel
-    ): Promise<void> {
-        webviewPanel.webview.options = { enableScripts: true };
-        const fileName = path.basename(document.uri.fsPath);
-        const safePath = escapeHtml(document.uri.fsPath);
-        const safeName = escapeHtml(fileName);
-
-        webviewPanel.webview.html = `<!DOCTYPE html>
+export function buildStepPreviewHtml(
+    filePath: string,
+    cspSource: string,
+    nonce: string
+): string {
+    const safeName = escapeHtml(path.basename(filePath));
+    const safePath = escapeHtml(filePath);
+    return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src ${cspSource};" />
+<style nonce="${nonce}">
   body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 20px; line-height: 1.5; }
   code { background: var(--vscode-textCodeBlock-background); padding: 2px 6px; border-radius: 3px; }
   .actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
@@ -176,7 +107,7 @@ export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProv
     <button id="copy" class="secondary">Copy 3D Selection for AI Chat</button>
     <button id="raw" class="secondary">Open Raw STEP Text</button>
   </div>
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     document.getElementById("reload").addEventListener("click", () => vscode.postMessage({ cmd: "reload" }));
     document.getElementById("copy").addEventListener("click", () => vscode.postMessage({ cmd: "copy" }));
@@ -184,6 +115,113 @@ export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProv
   </script>
 </body>
 </html>`;
+}
+
+export async function openCadFileInViewer(
+    uri: vscode.Uri | undefined,
+    getController: () => OCPCADController | undefined
+): Promise<void> {
+    const targetUri = uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (!targetUri) {
+        vscode.window.showWarningMessage("No STEP or *.assembly.yaml file selected.");
+        return;
+    }
+
+    let cli: string;
+    try {
+        cli = resolveCadStudioCli();
+    } catch (err: any) {
+        vscode.window.showErrorMessage(err?.message ?? String(err));
+        return;
+    }
+
+    let controller = getController();
+    const wasStarted = controller?.isStarted() ?? false;
+    if (!wasStarted) {
+        await vscode.commands.executeCommand("ocpCadViewer.ocpCadViewer");
+        controller = getController();
+        if (controller) {
+            await controller.waitForReady(5000);
+        }
+    }
+
+    if (!controller || !controller.isStarted()) {
+        vscode.window.showErrorMessage("OCP CAD Viewer failed to start.");
+        return;
+    }
+
+    const filePath = targetUri.fsPath;
+    const args = ["show", filePath, "--port", String(controller.port), "--reset-camera", "ISO"];
+    output.info(`stepOpener: running ${cli} ${args.join(" ")}`);
+
+    await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `Loading ${path.basename(filePath)} in OCP CAD Viewer...`,
+            cancellable: false
+        },
+        async () => {
+            try {
+                const { stdout, stderr } = await execFileAsync(cli, args, {
+                    maxBuffer: 16 * 1024 * 1024
+                });
+                controller!.setActiveFile(filePath);
+                if (stdout.trim()) {
+                    output.debug(`stepOpener stdout: ${stdout.trim()}`);
+                }
+                if (stderr.trim()) {
+                    output.debug(`stepOpener stderr: ${stderr.trim()}`);
+                }
+            } catch (err: any) {
+                const detail = err?.stderr || err?.message || String(err);
+                output.error(`stepOpener failed: ${detail}`);
+                vscode.window.showErrorMessage(
+                    `Failed to open ${path.basename(filePath)} via cad-studio (${cli}): ${detail}`
+                );
+            }
+        }
+    );
+}
+
+export async function copySelectionForAi(controller: OCPCADController | undefined): Promise<void> {
+    if (!controller || !controller.isStarted()) {
+        vscode.window.showWarningMessage("OCP CAD Viewer is not running.");
+        return;
+    }
+    const ctx = controller.getSelectionContext();
+    await vscode.env.clipboard.writeText(formatSelectionContext(ctx));
+    const summary =
+        ctx.selectedShapeIDs.length > 0
+            ? `${ctx.selectedShapeIDs.length} selected shape(s)`
+            : ctx.activeFile
+              ? path.basename(ctx.activeFile)
+              : `port ${ctx.port}`;
+    vscode.window.showInformationMessage(`Copied 3D CAD context for AI chat (${summary}).`);
+}
+
+class StepDocument implements vscode.CustomDocument {
+    constructor(public readonly uri: vscode.Uri) {}
+    dispose(): void {}
+}
+
+export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProvider<StepDocument> {
+    constructor(private readonly getController: () => OCPCADController | undefined) {}
+
+    openCustomDocument(uri: vscode.Uri): StepDocument {
+        return new StepDocument(uri);
+    }
+
+    async resolveCustomEditor(
+        document: StepDocument,
+        webviewPanel: vscode.WebviewPanel
+    ): Promise<void> {
+        webviewPanel.webview.options = { enableScripts: true };
+        const nonce = crypto.randomBytes(16).toString("base64");
+        webviewPanel.webview.html = buildStepPreviewHtml(
+            document.uri.fsPath,
+            webviewPanel.webview.cspSource,
+            nonce
+        );
 
         webviewPanel.webview.onDidReceiveMessage(async (msg) => {
             if (msg.cmd === "reload") {
@@ -197,4 +235,23 @@ export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProv
 
         await openCadFileInViewer(document.uri, this.getController);
     }
+}
+
+export function registerStepIntegration(
+    context: vscode.ExtensionContext,
+    getController: () => OCPCADController | undefined
+): void {
+    context.subscriptions.push(
+        vscode.commands.registerCommand("ocpCadViewer.openStepFile", async (uri?: vscode.Uri) => {
+            await openCadFileInViewer(uri, getController);
+        }),
+        vscode.commands.registerCommand("ocpCadViewer.copySelectionForAi", async () => {
+            await copySelectionForAi(getController());
+        }),
+        vscode.window.registerCustomEditorProvider(
+            STEP_VIEW_TYPE,
+            new StepCustomEditorProvider(getController),
+            { supportsMultipleEditorsPerDocument: false }
+        )
+    );
 }
