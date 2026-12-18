@@ -198,7 +198,8 @@ async function staleTest() {
         '#!/bin/sh\nif [ "$3" = "--part" ] && [ "$4" = "/slow" ]; then sleep 1; fi\necho "{\\"element\\":{\\"summary\\":{\\"path\\":\\"$4\\",\\"bbox_size\\":[1,1,1],\\"face_count\\":1}}}"\n',
         { mode: 0o755 }
     );
-    const ctx = { activeFile: "/tmp/x.step", selectedShapeIDs: ["/slow"], selectedText: "", port: 1 };
+    fs.writeFileSync(path.join(dir, "x.step"), "step");
+    const ctx = { activeFile: path.join(dir, "x.step"), selectedShapeIDs: ["/slow"], selectedText: "", port: 1 };
     const provider = new AiStudioViewProvider(() => ({ isStarted: () => true, getSelectionContext: () => ctx }), () => cli);
     const sent = [];
     provider.resolveWebviewView({

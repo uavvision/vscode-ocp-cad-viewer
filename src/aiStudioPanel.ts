@@ -11,6 +11,7 @@ import * as output from "./output";
 import { OCPCADController, SelectionContext } from "./controller";
 import { buildAiStudioHtml } from "./aiStudioHtml";
 import { describeReview, summarizeReview } from "./aiReviewView";
+import { FileStamp, sameStamp, stampOf } from "./fileStamp";
 import { buildClaudeLink, CLAUDE_CODE_EXTENSION_ID } from "./aiPromptLink";
 
 export { buildAiStudioHtml };
@@ -121,7 +122,8 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         this.disposables.push(
             OCPCADController.onDidChangeContext((ctx) => {
                 this.showContext(ctx);
-            })
+            }),
+            OCPCADController.onDidReceiveModel(() => this.onNewModel())
         );
     }
 
@@ -181,6 +183,36 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
+    /** A new model arrived: the review and a running inspection are about an older one. */
+    private onNewModel(): void {
+        const had = this.review !== undefined || this.running;
+        this.inspectSeq++;
+        this.running = false;
+        this.clearReview();
+        this.postMessage({ type: "busy", on: false });
+        if (had) {
+            this.postMessage({ type: "status", message: "A new model is shown, inspect again." });
+        }
+    }
+
+    /** The review still describes what is on screen: same file and selection, file unchanged on disk. */
+    private reviewIsCurrent(): boolean {
+        const ctx = this.currentContext();
+        return (
+            this.review !== undefined &&
+            this.review.key === contextKey(ctx) &&
+            sameStamp(this.review.stamp, stampOf(ctx.activeFile))
+        );
+    }
+
+    private resendReview(): void {
+        if (this.review && this.reviewIsCurrent()) {
+            this.postMessage({ type: "review", bundle: this.review.bundle, view: describeReview(this.review.bundle) });
+        } else {
+            this.clearReview();
+        }
+    }
+
     private clearReview(): void {
         this.review = undefined;
         this.postMessage({ type: "review", bundle: null, view: null });
@@ -197,7 +229,8 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     }
 
     private inspectSeq = 0;
-    private review: { key: string; bundle: any } | undefined;
+    private review: { key: string; stamp: FileStamp | undefined; bundle: any } | undefined;
+    private running = false;
 
     private async handleInspectSelected(): Promise<void> {
         const ctx = this.currentContext();
@@ -212,7 +245,12 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         // Only the answer to the latest click, for the file and selection still current, may reach the panel.
         const seq = ++this.inspectSeq;
         const key = contextKey(ctx);
-        const current = () => seq === this.inspectSeq && contextKey(this.currentContext()) === key;
+        const stamp = stampOf(ctx.activeFile);
+        const current = () =>
+            seq === this.inspectSeq &&
+            contextKey(this.currentContext()) === key &&
+            sameStamp(stamp, stampOf(ctx.activeFile));
+        this.running = true;
         this.clearReview();
         const target = ctx.selectedShapeIDs[0] ?? path.basename(ctx.activeFile);
         this.postMessage({ type: "busy", on: true, message: `Inspecting ${target}...` });
@@ -222,7 +260,8 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
                 this.dropAnswer(seq);
                 return;
             }
-            this.review = { key, bundle };
+            this.running = false;
+            this.review = { key, stamp, bundle };
             this.postMessage({ type: "busy", on: false });
             this.postMessage({ type: "review", bundle, view: describeReview(bundle) });
         } catch (err: any) {
@@ -231,6 +270,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
                 return;
             }
             const msg = err?.stderr || err?.message || String(err);
+            this.running = false;
             this.postMessage({ type: "busy", on: false });
             this.postMessage({ type: "status", message: `Inspect failed: ${msg}` });
         }
@@ -239,7 +279,9 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     /** An answer for an old click or selection is dropped; the busy line goes only if no newer inspection runs. */
     private dropAnswer(seq: number): void {
         if (seq === this.inspectSeq) {
+            this.running = false;
             this.postMessage({ type: "busy", on: false });
+            this.postMessage({ type: "status", message: "Selection or file changed, inspect again." });
         }
     }
 
@@ -309,7 +351,11 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
 
     /** The review goes into a prompt only while its file and selection are the current ones. */
     private reviewSummaryForCurrent(): Record<string, unknown> | null {
-        if (!this.review || this.review.key !== contextKey(this.currentContext())) {
+        if (!this.review) {
+            return null;
+        }
+        if (!this.reviewIsCurrent()) {
+            this.clearReview();
             return null;
         }
         return summarizeReview(this.review.bundle);
@@ -361,6 +407,9 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     private async handleMessage(msg: any): Promise<void> {
         switch (msg?.cmd) {
             case "ready":
+                await this.refreshState();
+                this.resendReview();
+                break;
             case "refresh":
                 await this.refreshState();
                 break;

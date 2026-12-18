@@ -69,6 +69,9 @@ export class OCPCADController {
     private static readonly contextEmitter = new vscode.EventEmitter<SelectionContext>();
     public static readonly onDidChangeContext: vscode.Event<SelectionContext> =
         OCPCADController.contextEmitter.event;
+    // Fired when the viewer receives a new model: whatever was reviewed may no longer be what is shown.
+    private static readonly modelEmitter = new vscode.EventEmitter<void>();
+    public static readonly onDidReceiveModel: vscode.Event<void> = OCPCADController.modelEmitter.event;
 
     server: Server | undefined;
     wss: WebSocketServer | undefined;
@@ -397,6 +400,7 @@ export class OCPCADController {
                             );
                             this.view?.postMessage(data);
                             output.debug("OCPCADController.messages: Posted model to view");
+                            OCPCADController.modelEmitter.fire();
                             if (this.splash) {
                                 this.splash = false;
                             }

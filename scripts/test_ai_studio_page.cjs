@@ -96,38 +96,47 @@ cat "$f"
     const html = buildAiStudioHtml("csp", "n");
     assert.ok(!/ style=/.test(html), "inline style attributes are blocked by the CSP");
     const js = html.match(/<script nonce="n">([\s\S]*)<\/script>/)[1];
-    const els = {};
+    let els = {};
     const get = (id) => (els[id] ??= new Node_(id));
     let onMessage;
     let provider;
     const pending = [];
     const sent = [];
-    const ctx = { activeFile: "/s.step", selectedShapeIDs: ["/A"], selectedText: "", port: 1 };
+    const mainFile = path.join(dir, "s.step");
+    const otherFile = path.join(dir, "other.step");
+    fs.writeFileSync(mainFile, "step");
+    fs.writeFileSync(otherFile, "step");
+    const ctx = { activeFile: mainFile, selectedShapeIDs: ["/A"], selectedText: "", port: 1 };
     provider = new AiStudioViewProvider(
         () => ({ isStarted: () => true, getSelectionContext: () => ({ ...ctx }) }),
         () => cli
     );
-    provider.resolveWebviewView({
-        webview: {
-            options: {},
-            cspSource: "csp",
-            onDidReceiveMessage: () => {},
-            postMessage: (m) => {
-                sent.push(m);
-                onMessage({ data: m });
+    // A mounted page; mounting again is what VS Code does when it rebuilds the panel.
+    const mount = () => {
+        els = {};
+        provider.resolveWebviewView({
+            webview: {
+                options: {},
+                cspSource: "csp",
+                onDidReceiveMessage: () => {},
+                postMessage: (m) => {
+                    sent.push(m);
+                    onMessage({ data: m });
+                }
             }
-        }
-    });
-    new Function("document", "window", "acquireVsCodeApi", js)(
-        { getElementById: get, createElement: (t) => new Node_(t) },
-        { addEventListener: (e, f) => (onMessage = f) },
-        () => ({ postMessage: (m) => pending.push(provider.handleMessage(m)) })
-    );
-    get("actionSelect").value = "custom";
+        });
+        new Function("document", "window", "acquireVsCodeApi", js)(
+            { getElementById: get, createElement: (t) => new Node_(t) },
+            { addEventListener: (e, f) => (onMessage = f) },
+            () => ({ postMessage: (m) => pending.push(provider.handleMessage(m)) })
+        );
+        get("actionSelect").value = "custom";
+    };
+    mount();
     const settle = async () => {
         while (pending.length) await pending.shift();
     };
-    const setCtx = (ids, file = "/s.step") => {
+    const setCtx = (ids, file = mainFile) => {
         ctx.activeFile = file;
         ctx.selectedShapeIDs = ids;
         OCPCADController.contextEmitter.fire({ ...ctx });
@@ -178,7 +187,7 @@ cat "$f"
     assert.ok(visible() && pills()[0] === "pill warn", pills().join());
     await click("btnRefresh");
     assert.ok(visible(), "refresh in the same context keeps the review");
-    setCtx(["/B"], "/other.step");
+    setCtx(["/B"], otherFile);
     assert.ok(!visible());
 
     // 4. A failed inspection leaves nothing green on screen.
@@ -215,6 +224,7 @@ cat "$f"
     setCtx(["/B"]);
     await settle();
     assert.ok(!visible() && pills().length === 0, "late answer for A must not show for B");
+    assert.ok(get("statusLine").textContent.includes("inspect again"), get("statusLine").textContent);
     assert.strictEqual(get("busyLine").textContent, "");
     fs.unlinkSync(path.join(dir, "A.delay"));
 
@@ -240,6 +250,89 @@ cat "$f"
     const [bad, good] = box().children.filter((c) => c.tag === "div").map((d) => d.children[0]);
     assert.ok(!bad.listeners.click && !/ext-link/.test(bad.className));
     assert.ok(good.listeners.click && /ext-link/.test(good.className));
+
+
+    // 8. The file changed on disk (not through a context event): review and prompt summary go.
+    setCtx(["/A"]);
+    await click("btnInspect");
+    assert.deepStrictEqual(pills(), ["pill ok"]);
+    fs.writeFileSync(mainFile, "step, edited by Claude");
+    await click("btnSendChat");
+    assert.ok(!clip.includes("checks_status"), "an edited file must not keep its review in the prompt: " + clip);
+    assert.ok(!visible(), "stale review is removed from the page when found out");
+
+    // 9. A rebuilt panel gets the review again; an edited file does not.
+    await click("btnInspect");
+    mount();
+    await settle();
+    assert.deepStrictEqual(pills(), ["pill ok"], "ready sends the review again");
+    await click("btnSendChat");
+    assert.ok(clip.includes('"checks_status": "ok"'), clip);
+    fs.writeFileSync(mainFile, "edited again, longer");
+    mount();
+    await settle();
+    assert.ok(!visible(), "ready must not resend a review of an edited file");
+
+    // 10. A new model clears the review and drops a running inspection.
+    await click("btnInspect");
+    assert.ok(visible());
+    OCPCADController.modelEmitter.fire();
+    assert.ok(!visible() && get("statusLine").textContent.includes("new model"), get("statusLine").textContent);
+    fs.writeFileSync(path.join(dir, "A.delay"), "0.4");
+    get("btnInspect").listeners.click();
+    await new Promise((r) => setTimeout(r, 100));
+    OCPCADController.modelEmitter.fire();
+    await settle();
+    assert.ok(!visible() && pills().length === 0, "answer of an inspection started before the new model is dropped");
+    assert.strictEqual(get("busyLine").textContent, "");
+
+    // 11. The file is edited while an inspection runs: dropped with a line saying why.
+    get("btnInspect").listeners.click();
+    await new Promise((r) => setTimeout(r, 100));
+    fs.writeFileSync(mainFile, "edited while running!!");
+    await settle();
+    assert.ok(!visible() && pills().length === 0);
+    assert.ok(get("statusLine").textContent.includes("inspect again"), get("statusLine").textContent);
+    assert.strictEqual(get("busyLine").textContent, "");
+
+    // 12. A file that cannot be read counts as changed.
+    await click("btnInspect");
+    assert.ok(visible());
+    fs.unlinkSync(mainFile);
+    await click("btnSendChat");
+    assert.ok(!clip.includes("checks_status"), clip);
+    fs.writeFileSync(mainFile, "back");
+    await click("btnInspect");
+    assert.ok(visible());
+    fs.unlinkSync(mainFile);
+    get("btnInspect").listeners.click();
+    await settle();
+    assert.ok(!visible() && get("statusLine").textContent.includes("inspect again"), get("statusLine").textContent);
+    fs.unlinkSync(path.join(dir, "A.delay"));
+
+    // 13. An edit that keeps the size is seen by its time.
+    fs.writeFileSync(mainFile, "AAAA");
+    await click("btnInspect");
+    assert.ok(visible());
+    fs.writeFileSync(mainFile, "BBBB");
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(mainFile, later, later);
+    await click("btnSendChat");
+    assert.ok(!clip.includes("checks_status"), clip);
+
+    // 13b. An edit that keeps the time but changes the size is seen by its size.
+    const whole = new Date(Math.floor(Date.now() / 1000) * 1000 - 60000);
+    fs.writeFileSync(mainFile, "AAAA");
+    fs.utimesSync(mainFile, whole, whole);
+    await click("btnInspect");
+    fs.writeFileSync(mainFile, "AAAA plus more");
+    fs.utimesSync(mainFile, whole, whole);
+    await click("btnSendChat");
+    assert.ok(!clip.includes("checks_status"), clip);
+
+    // 14. The controller tells the panel when a new model arrives (source check: the socket is not run here).
+    const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
+    assert.ok(/Received a new model[\s\S]{0,600}OCPCADController\.modelEmitter\.fire\(\)/.test(src));
 
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("aiStudio page tests passed");
