@@ -38,8 +38,21 @@ function axes(v: unknown): string | undefined {
     return n.some((x) => x === undefined) ? undefined : n.map((x) => (x as number).toFixed(1)).join(" x ") + " mm";
 }
 
+function roundText(v: unknown): string {
+    const n = num(v);
+    return n === undefined ? "?" : String(Number(n.toFixed(3)) + 0);
+}
+
 function text(v: unknown): string | undefined {
     return typeof v === "string" && v.trim() !== "" ? v : undefined;
+}
+
+function gradeText(g: unknown): string {
+    const t = text(g);
+    if (t === undefined) {
+        return `unknown (${NOT_REPORTED})`;
+    }
+    return t === "base_file" ? "from base file" : t;
 }
 
 function sizeRows(element: any): ReviewRow[] {
@@ -75,7 +88,7 @@ function faceRow(element: any): ReviewRow | undefined {
         parts.push(`center ${c.replace(" mm", "")}`);
     }
     if (Array.isArray(f.normal)) {
-        parts.push(`normal ${f.normal.map((x: unknown) => String(x)).join(", ")}`);
+        parts.push(`normal ${f.normal.map((x: unknown) => roundText(x)).join(", ")}`);
     }
     return { label: "Clicked face", value: parts.join("; ") };
 }
@@ -89,52 +102,84 @@ function originText(element: any): string {
     return `${String(o.kind ?? "unknown")}${where ? " " + where : ""}`;
 }
 
-function linkList(bundle: any): ReviewLink[] {
+function isHttpUrl(u: string): boolean {
+    return /^https?:\/\//i.test(u.trim());
+}
+
+/** Links and rows for them. The names say what the engine recorded, not what the page is. */
+function linkRows(bundle: any): { links: ReviewLink[]; rows: ReviewRow[] } {
     const cp = bundle?.installed_part?.catalog_part;
-    const out: ReviewLink[] = [];
+    const links: ReviewLink[] = [];
+    const rows: ReviewRow[] = [];
     const seen = new Set<string>();
-    const add = (label: string, url: unknown) => {
-        const u = text(url);
-        if (u && !seen.has(u)) {
-            seen.add(u);
-            out.push({ label, url: u });
+    let shopPage = false;
+    const add = (label: string, url: unknown, isShop = false) => {
+        const u = text(url)?.trim();
+        if (!u || seen.has(u)) {
+            return;
+        }
+        seen.add(u);
+        if (isHttpUrl(u)) {
+            links.push({ label, url: u });
+            shopPage = shopPage || isShop;
+        } else {
+            rows.push({ label: label + " (not an http(s) link, not opened)", value: u, mono: true });
         }
     };
     if (cp) {
-        add("Buy: " + (text(cp.vendor) ?? text(cp.mpn) ?? "shop"), cp.url);
+        add(`Product or shop page (${text(cp.vendor) ?? text(cp.mpn) ?? "catalog"})`, cp.url, true);
         for (const s of Array.isArray(cp.sources) ? cp.sources : []) {
-            add("Buy: " + (text(s?.marketplace) ?? "shop"), s?.url);
-            add("Datasheet / specs", s?.datasheet_url);
-            add("Vendor CAD", s?.cad_url);
+            add(`Product or shop page (${text(s?.marketplace) ?? "source"})`, s?.url, true);
+            add("Datasheet", s?.datasheet_url);
+            add("CAD file", s?.cad_url);
         }
     }
-    return out;
+    if (!shopPage) {
+        rows.push({ label: "Product or shop page", value: "none recorded" });
+    }
+    return { links, rows };
 }
 
 export function describeChecks(bundle: any): ReviewView["check"] {
     const c = bundle?.checks;
     const reason = text(c?.reason);
     const withReason = (s: string) => (reason ? `${s}: ${reason}` : s);
-    const pairs = (): string => {
-        const p = num(c?.pairs_checked);
-        const u = num(c?.pairs_unknown);
-        return p !== undefined || u !== undefined ? ` (${p ?? "?"} pairs checked, ${u ?? "?"} unknown)` : "";
-    };
+    const p = num(c?.pairs_checked);
+    const u = num(c?.pairs_unknown);
+    const pairs = p !== undefined || u !== undefined ? ` (${p ?? "?"} pairs checked, ${u ?? "?"} unknown)` : "";
     switch (c?.status) {
         case "ok":
-            return { level: "ok", text: withReason("Checks OK") + pairs() };
+            if (u !== undefined && u > 0) {
+                return { level: "unknown", text: withReason(`Checks ok, but ${u} pairs unknown`) + pairs };
+            }
+            return { level: "ok", text: withReason("Checks OK") + pairs };
         case "problems":
-            return { level: "problems", text: withReason("Problems found") + pairs() };
+            return { level: "problems", text: withReason("Problems found") + pairs };
         case "unknown":
-            return { level: "unknown", text: withReason("Check result unknown") + pairs() };
+            return { level: "unknown", text: withReason("Check result unknown") + pairs };
         case "not_checked":
-            return { level: "not_checked", text: withReason("Not checked") + pairs() };
-        default:
-            return {
-                level: "not_checked",
-                text: "Not checked: this engine does not report check results (older engine?)"
-            };
+            return { level: "not_checked", text: withReason("Not checked") + pairs };
     }
+    if (c && c.status !== undefined && c.status !== null) {
+        const shown = typeof c.status === "string" ? c.status : JSON.stringify(c.status);
+        return { level: "unknown", text: withReason(`Unrecognised check status "${shown}"`) + pairs };
+    }
+    return { level: "not_checked", text: "Not checked: this engine does not report check results (older engine?)" };
+}
+
+/** What a prompt may say about the review: the part, and the state of its checks. */
+export function summarizeReview(bundle: any): Record<string, unknown> | null {
+    const s = bundle?.element?.summary;
+    if (!s) {
+        return null;
+    }
+    return {
+        part_path: text(s.path) ?? null,
+        bbox_size: s.bbox_size,
+        face_count: s.face_count,
+        installed_part_id: bundle?.installed_part?.catalog_part?.id,
+        checks_status: describeChecks(bundle).level
+    };
 }
 
 export function describeReview(bundle: any): ReviewView {
@@ -143,7 +188,7 @@ export function describeReview(bundle: any): ReviewView {
     const path = text(element?.summary?.path);
     rows.push({ label: "Part", value: path ?? `unknown (${NOT_REPORTED})`, mono: true });
     rows.push(...sizeRows(element));
-    rows.push({ label: "Grade", value: text(element?.grade) ?? `unknown (${NOT_REPORTED})` });
+    rows.push({ label: "Grade", value: gradeText(element?.grade) });
     rows.push({ label: "Origin", value: originText(element) });
     const face = faceRow(element);
     if (face) {
@@ -157,10 +202,9 @@ export function describeReview(bundle: any): ReviewView {
     if (cp) {
         rows.push({ label: "Catalog", value: `${cp.name ?? "?"} (${cp.id ?? "?"})` });
     }
-    const links = linkList(bundle);
-    if (links.length === 0) {
-        rows.push({ label: "Purchase link", value: "none recorded" });
-    }
+    const lk = linkRows(bundle);
+    rows.push(...lk.rows);
+    const links = lk.links;
     return {
         rows,
         links,

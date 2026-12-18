@@ -35,6 +35,10 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
     word-break: break-all;
   }
   .muted { opacity: 0.75; font-size: 11px; }
+  .hidden { display: none; }
+  .mt4 { margin-top: 4px; }
+  .mt6 { margin-top: 6px; }
+  .grow { flex: 1; min-width: 120px; }
   .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
   input[type="text"], select, textarea {
     width: 100%;
@@ -99,14 +103,14 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
   <div class="section">
     <h3>Active 3D Selection</h3>
     <div id="activeFile" class="mono muted">No active STEP / assembly file</div>
-    <div id="selectionInfo" class="mono" style="margin-top:4px;">Click a part or face in 3D viewer</div>
+    <div id="selectionInfo" class="mono mt4">Click a part or face in 3D viewer</div>
     <div class="row">
       <button id="btnInspect">Inspect Element</button>
       <button id="btnRefresh" class="secondary">Refresh</button>
       <button id="btnBom" class="secondary">Copy BOM</button>
     </div>
     <div id="busyLine" class="status-line"></div>
-    <div id="inspectBox" class="box" style="display:none;"></div>
+    <div id="inspectBox" class="box hidden"></div>
   </div>
 
   <div class="section">
@@ -114,11 +118,11 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
     <input id="refInput" type="text" placeholder="Paste marketplace URL (DigiKey, McMaster, SIYI, AliExpress...) or MPN / part_id" />
     <div class="row">
       <button id="btnFetchRef" class="secondary">Fetch URL</button>
-      <select id="catalogSelect" style="flex:1; min-width:120px;">
+      <select id="catalogSelect" class="grow">
         <option value="">-- Pick curated catalog part --</option>
       </select>
     </div>
-    <div id="refBox" class="box" style="display:none;"></div>
+    <div id="refBox" class="box hidden"></div>
   </div>
 
   <div class="section">
@@ -130,7 +134,7 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
       <option value="compare">Compare marketplace / catalog alternatives</option>
       <option value="custom">Custom AI edit prompt</option>
     </select>
-    <div style="margin-top:6px;">
+    <div class="mt6">
       <textarea id="promptInput" placeholder="e.g. Replace selected camera with this SIYI A8 Mini link, check nose bay clearance, and update BOM with purchase links."></textarea>
     </div>
     <div class="row">
@@ -145,7 +149,6 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
     const vscode = acquireVsCodeApi();
     let currentContext = { activeFile: null, selectedShapeIDs: [], selectedText: "", port: 3939 };
     let currentPreview = null;
-    let currentReview = null;
 
     const el = (id) => document.getElementById(id);
 
@@ -174,7 +177,11 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
       const a = document.createElement("a");
       a.className = "ext-link";
       a.textContent = label;
-      a.addEventListener("click", () => vscode.postMessage({ cmd: "openExternal", url }));
+      if (/^https?:[/][/]/i.test(url)) {
+        a.addEventListener("click", () => vscode.postMessage({ cmd: "openExternal", url }));
+      } else {
+        a.className = "";
+      }
       div.appendChild(a);
       parent.appendChild(div);
     }
@@ -192,18 +199,17 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
     }
 
     function renderReview(bundle, view) {
-      currentReview = bundle;
       const box = el("inspectBox");
       clearEl(box);
       if (!bundle || !view) {
-        box.style.display = "none";
+        box.classList.add("hidden");
         return;
       }
-      box.style.display = "block";
+      box.classList.remove("hidden");
       for (const r of view.rows) addLine(box, r.label, r.value, !!r.mono);
       for (const l of view.links) addLink(box, l.label, l.url);
       const pill = document.createElement("span");
-      pill.className = "pill " + ({ ok: "ok", problems: "err", unknown: "warn", not_checked: "warn" }[view.check.level] || "warn");
+      pill.className = "pill " + (view.check.level === "ok" ? "ok" : view.check.level === "problems" ? "err" : "warn");
       pill.textContent = view.check.text;
       box.appendChild(pill);
       if (view.notes > 0) {
@@ -223,10 +229,10 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
       const box = el("refBox");
       clearEl(box);
       if (!draft) {
-        box.style.display = "none";
+        box.classList.add("hidden");
         return;
       }
-      box.style.display = "block";
+      box.classList.remove("hidden");
       addLine(box, "Marketplace", (draft.marketplace || "web") + (draft.sku ? " / SKU " + draft.sku : ""));
       if (draft.title) addLine(box, "Title", draft.title);
       if (draft.mpn) addLine(box, "MPN", draft.mpn);
@@ -256,20 +262,11 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
     }
 
     function collectPromptPayload() {
-      const summary = currentReview && currentReview.element && currentReview.element.summary
-        ? {
-            bbox_size: currentReview.element.summary.bbox_size,
-            face_count: currentReview.element.summary.face_count,
-            installed_part_id: currentReview.installed_part?.catalog_part?.id,
-            checks_status: currentReview.checks && currentReview.checks.status ? currentReview.checks.status : "not_checked"
-          }
-        : null;
       return {
         action: el("actionSelect").value,
         prompt: el("promptInput").value,
         componentRef: el("refInput").value,
-        marketplacePreview: currentPreview,
-        reviewSummary: summary
+        marketplacePreview: currentPreview
       };
     }
 
@@ -318,7 +315,7 @@ export function buildAiStudioHtml(cspSource: string, nonce: string): string {
         setBusy(msg.on, msg.message);
       } else if (msg.type === "review") {
         renderReview(msg.bundle, msg.view);
-        setStatus("Element review updated.");
+        if (msg.bundle) setStatus("Element review updated.");
       } else if (msg.type === "marketplacePreview") {
         renderPreview(msg.draft);
         setStatus("Marketplace metadata fetched.");

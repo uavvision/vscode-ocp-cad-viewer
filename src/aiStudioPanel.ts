@@ -10,7 +10,7 @@ import { promisify } from "util";
 import * as output from "./output";
 import { OCPCADController, SelectionContext } from "./controller";
 import { buildAiStudioHtml } from "./aiStudioHtml";
-import { describeReview } from "./aiReviewView";
+import { describeReview, summarizeReview } from "./aiReviewView";
 import { buildClaudeLink, CLAUDE_CODE_EXTENSION_ID } from "./aiPromptLink";
 
 export { buildAiStudioHtml };
@@ -41,12 +41,7 @@ export interface PromptPacketInput {
     context: SelectionContext;
     componentRef?: string;
     marketplacePreview?: MarketplacePreview | null;
-    reviewSummary?: {
-        bbox_size?: number[];
-        face_count?: number;
-        installed_part_id?: string;
-        checks_status?: string;
-    } | null;
+    reviewSummary?: Record<string, unknown> | null;
 }
 
 const ACTION_TOOL_HINTS: Record<PromptAction, string> = {
@@ -68,6 +63,8 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
     const sel = input.context.selectedShapeIDs;
     const primarySel = sel.length > 0 ? sel[0] : "(none selected)";
 
+    // Starts with a word: Claude Code treats a prompt that begins with "/" (as viewer IDs do) as a command.
+    lines.push("CAD request from the OCP viewer panel:");
     if (userPrompt) {
         lines.push(userPrompt);
     } else {
@@ -100,6 +97,10 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
     return lines.join("\n");
 }
 
+export function contextKey(ctx: SelectionContext): string {
+    return JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs]);
+}
+
 export function isAllowedExternalUrl(raw: string): boolean {
     try {
         const parsed = new URL(raw.trim());
@@ -119,7 +120,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     ) {
         this.disposables.push(
             OCPCADController.onDidChangeContext((ctx) => {
-                this.postMessage({ type: "context", context: ctx });
+                this.showContext(ctx);
             })
         );
     }
@@ -172,8 +173,21 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         return stdout;
     }
 
+    /** The review belongs to one file and selection; any other context clears it. */
+    private showContext(ctx: SelectionContext): void {
+        this.postMessage({ type: "context", context: ctx });
+        if (this.review && this.review.key !== contextKey(ctx)) {
+            this.clearReview();
+        }
+    }
+
+    private clearReview(): void {
+        this.review = undefined;
+        this.postMessage({ type: "review", bundle: null, view: null });
+    }
+
     private async refreshState(): Promise<void> {
-        this.postMessage({ type: "context", context: this.currentContext() });
+        this.showContext(this.currentContext());
         try {
             const parts = await this.runCadStudioJson(["catalog", "list"]);
             this.postMessage({ type: "catalog", parts });
@@ -183,6 +197,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     }
 
     private inspectSeq = 0;
+    private review: { key: string; bundle: any } | undefined;
 
     private async handleInspectSelected(): Promise<void> {
         const ctx = this.currentContext();
@@ -194,24 +209,37 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         if (ctx.selectedShapeIDs.length > 0) {
             args.push("--part", ctx.selectedShapeIDs[0]);
         }
-        // Only the answer to the latest click may reach the panel.
+        // Only the answer to the latest click, for the file and selection still current, may reach the panel.
         const seq = ++this.inspectSeq;
+        const key = contextKey(ctx);
+        const current = () => seq === this.inspectSeq && contextKey(this.currentContext()) === key;
+        this.clearReview();
         const target = ctx.selectedShapeIDs[0] ?? path.basename(ctx.activeFile);
         this.postMessage({ type: "busy", on: true, message: `Inspecting ${target}...` });
         try {
             const bundle = await this.runCadStudioJson(args);
-            if (seq !== this.inspectSeq) {
+            if (!current()) {
+                this.dropAnswer(seq);
                 return;
             }
+            this.review = { key, bundle };
             this.postMessage({ type: "busy", on: false });
             this.postMessage({ type: "review", bundle, view: describeReview(bundle) });
         } catch (err: any) {
-            if (seq !== this.inspectSeq) {
+            if (!current()) {
+                this.dropAnswer(seq);
                 return;
             }
             const msg = err?.stderr || err?.message || String(err);
             this.postMessage({ type: "busy", on: false });
             this.postMessage({ type: "status", message: `Inspect failed: ${msg}` });
+        }
+    }
+
+    /** An answer for an old click or selection is dropped; the busy line goes only if no newer inspection runs. */
+    private dropAnswer(seq: number): void {
+        if (seq === this.inspectSeq) {
+            this.postMessage({ type: "busy", on: false });
         }
     }
 
@@ -279,6 +307,14 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
+    /** The review goes into a prompt only while its file and selection are the current ones. */
+    private reviewSummaryForCurrent(): Record<string, unknown> | null {
+        if (!this.review || this.review.key !== contextKey(this.currentContext())) {
+            return null;
+        }
+        return summarizeReview(this.review.bundle);
+    }
+
     private claudeCodeInstalled(): boolean {
         return vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID) !== undefined;
     }
@@ -290,7 +326,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
             context: this.currentContext(),
             componentRef: String(payload?.componentRef ?? ""),
             marketplacePreview: payload?.marketplacePreview ?? null,
-            reviewSummary: payload?.reviewSummary ?? null
+            reviewSummary: this.reviewSummaryForCurrent()
         });
         await vscode.env.clipboard.writeText(packet);
         let message = "Copied the prompt to the clipboard.";

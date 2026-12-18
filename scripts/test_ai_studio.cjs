@@ -2,55 +2,14 @@
 "use strict";
 
 const assert = require("assert");
-const Module = require("module");
 const path = require("path");
 
-class FakeEventEmitter {
-    constructor() {
-        this.listeners = [];
-        this.event = (fn) => {
-            this.listeners.push(fn);
-            return { dispose: () => {} };
-        };
-    }
-    fire(val) {
-        for (const fn of this.listeners) fn(val);
-    }
-}
-
-let fakeVscode;
-const origLoad = Module._load;
-Module._load = function (request, parent, isMain) {
-    if (request === "vscode") {
-        return (fakeVscode = fakeVscode || {
-            EventEmitter: FakeEventEmitter,
-            workspace: {
-                getConfiguration: () => ({ get: (_k, def) => def }),
-                workspaceFolders: []
-            },
-            window: { createOutputChannel: () => ({ appendLine() {}, show() {}, hide() {} }) },
-            commands: {},
-            env: {},
-            extensions: { getExtension: () => undefined },
-            // Approximation of vscode.Uri: toString encodes the query once; the receiving side decodes it once.
-            Uri: {
-                parse: (s) => ({ toString: () => s }),
-                from: (c) => ({
-                    ...c,
-                    toString: () =>
-                        `${c.scheme}://${c.authority}${c.path}` + (c.query ? "?" + encodeURIComponent(c.query) : "")
-                })
-            }
-        });
-    }
-    return origLoad.call(this, request, parent, isMain);
-};
-
-const { claudeParsePrompt, buildClaudeLink, MAX_LINK_CHARS } = require(path.join(__dirname, "..", "out", "aiPromptLink.js"));
+const { getFake } = require("./fake_vscode.cjs");
+const { buildClaudeLink, MAX_LINK_PROMPT_CHARS } = require(path.join(__dirname, "..", "out", "aiPromptLink.js"));
 const { describeReview } = require(path.join(__dirname, "..", "out", "aiReviewView.js"));
 const fs = require("fs");
 const os = require("os");
-const vscodeFake = Module._load("vscode");
+const vscodeFake = getFake();
 
 const {
     AiStudioViewProvider,
@@ -121,6 +80,20 @@ for (const id of [
 
 
 
+// Copy of the Claude Code handler's parsing (extension.js 2.1.352, kyt), applied to the query VS Code decoded once.
+function claudeParsePrompt(decodedQuery) {
+    const m = /(?:^|&)prompt=(.*?)(?=&(?:session|windowId)=|$)/s.exec(decodedQuery);
+    if (!m) return undefined;
+    const t = m[1];
+    return (t.includes(" ") ? t : t.replace(/\+/g, " ")).replace(/%[0-9a-f]{2}(?:%[89ab][0-9a-f])*/gi, (r) => {
+        try {
+            return decodeURIComponent(r);
+        } catch {
+            return r;
+        }
+    });
+}
+
 // 4. The Claude Code link: what its handler decodes must be the prompt, byte for byte.
 function roundTrip(prompt) {
     const link = buildClaudeLink(vscodeFake.Uri, "vscode", prompt);
@@ -144,7 +117,8 @@ for (const p of [
 ]) {
     assert.strictEqual(roundTrip(p), p, JSON.stringify(p));
 }
-const huge = buildClaudeLink(vscodeFake.Uri, "vscode-insiders", "ж".repeat(MAX_LINK_CHARS));
+assert.strictEqual(buildClaudeLink(vscodeFake.Uri, "vscode", "ж".repeat(MAX_LINK_PROMPT_CHARS)).kind, "full");
+const huge = buildClaudeLink(vscodeFake.Uri, "vscode-insiders", "ж".repeat(MAX_LINK_PROMPT_CHARS + 1));
 assert.strictEqual(huge.kind, "empty");
 assert.strictEqual(huge.uri.toString(), "vscode-insiders://anthropic.claude-code/open");
 
@@ -186,9 +160,29 @@ assert.ok(row(v, "Size, own axes").startsWith("unknown"));
 assert.ok(row(v, "Grade").startsWith("unknown"));
 assert.ok(row(v, "Mass") === "unknown" && row(v, "Volume") === "unknown");
 assert.ok(row(v, "Size, assembly axes").includes("bounding box only"));
-assert.strictEqual(row(v, "Purchase link"), "none recorded");
+assert.strictEqual(row(v, "Product or shop page"), "none recorded");
 v = describeReview(null);
 assert.strictEqual(v.check.level, "not_checked");
+
+// 5b. More of the view model.
+const v2 = (over) => describeReview({ ...okBundle, ...over });
+assert.strictEqual(v2({ checks: { status: "ok", pairs_unknown: 2 } }).check.level, "unknown");
+assert.strictEqual(v2({ checks: { status: "ok", pairs_unknown: 0, pairs_checked: 3 } }).check.level, "ok");
+const odd = v2({ checks: { status: "failed", reason: "kernel error" } }).check;
+assert.ok(odd.level !== "ok" && odd.text.includes("failed") && odd.text.includes("kernel error"), odd.text);
+const gb = describeReview({ element: { grade: "base_file", face: { index: 1, normal: [1.2246467991473532e-16, 0, -1] } } });
+assert.strictEqual(row(gb, "Grade"), "from base file");
+assert.ok(row(gb, "Clicked face").includes("normal 0, 0, -1"), row(gb, "Clicked face"));
+v = describeReview({
+    installed_part: { catalog_part: { sources: [{ marketplace: "grabcad", cad_url: "https://g/x.step", datasheet_url: "https://d/x.pdf" }, { url: "javascript:alert(1)" }] } }
+});
+assert.deepStrictEqual(v.links.map((l) => l.label), ["Datasheet", "CAD file"]);
+assert.strictEqual(row(v, "Product or shop page"), "none recorded");
+assert.ok(v.rows.some((r) => r.value === "javascript:alert(1)" && /not an http/.test(r.label)));
+assert.ok(describeReview(okBundle).links.every((l) => !/^(Buy|Vendor)/.test(l.label)));
+assert.ok(describeReview(okBundle).links.some((l) => l.label === "Product or shop page (m)"));
+assert.strictEqual(buildAiPromptPacket({ action: "custom", prompt: "/viewer/A", context: { selectedShapeIDs: [], selectedText: "", port: 1 } }).startsWith("CAD request"), true);
+assert.strictEqual(buildAiPromptPacket({ action: "custom", prompt: "", context: { selectedShapeIDs: ["/a"], selectedText: "", port: 1 } }).startsWith("CAD request"), true);
 
 // 6. The page keeps values as text, with the CSP intact.
 assert.ok(!/innerHTML|insertAdjacentHTML|document\.write/.test(html));
@@ -215,7 +209,7 @@ async function staleTest() {
     ctx.selectedShapeIDs = ["/fast"];
     await provider.handleMessage({ cmd: "inspectSelected" });
     await first;
-    const reviews = sent.filter((m) => m.type === "review");
+    const reviews = sent.filter((m) => m.type === "review" && m.bundle);
     assert.strictEqual(reviews.length, 1, JSON.stringify(sent));
     assert.strictEqual(reviews[0].bundle.element.summary.path, "/fast");
     assert.ok(sent.some((m) => m.type === "busy" && m.on === true));
@@ -246,7 +240,7 @@ async function sendTest() {
     await provider.handleMessage({ cmd: "sendToChat", payload: { action: "custom", prompt: "Привіт" } });
     assert.ok(opened[0].startsWith("vscode-insiders://anthropic.claude-code/open?prompt"), opened[0]);
     assert.ok(/Asked Claude Code/.test(last()) && !/\b(sent|delivered)\b/i.test(last()), last());
-    await provider.handleMessage({ cmd: "sendToChat", payload: { action: "custom", prompt: "ж".repeat(MAX_LINK_CHARS) } });
+    await provider.handleMessage({ cmd: "sendToChat", payload: { action: "custom", prompt: "ж".repeat(MAX_LINK_PROMPT_CHARS) } });
     assert.strictEqual(opened[1], "vscode-insiders://anthropic.claude-code/open");
     assert.ok(last().includes("Paste") && clip.includes("ж".repeat(100)), last());
 }
