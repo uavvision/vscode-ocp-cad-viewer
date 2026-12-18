@@ -61,6 +61,7 @@ async function main() {
         cli,
         `#!/bin/sh
 if [ "$1" = "catalog" ]; then echo "[]"; exit 0; fi
+echo "$*" > "${dir}/last_args"
 f="${dir}/\${4#/}.json"
 [ -f "${dir}/\${4#/}.delay" ] && sleep "$(cat "${dir}/\${4#/}.delay")"
 [ -f "$f" ] || { echo "no such part" >&2; exit 1; }
@@ -153,6 +154,7 @@ cat "$f"
     vscodeFake.env.clipboard = { writeText: async (t) => (clip = t) };
     vscodeFake.env.openExternal = async () => true;
     vscodeFake.window.showInformationMessage = () => {};
+    vscodeFake.window.showErrorMessage = () => {};
     vscodeFake.extensions.getExtension = () => ({});
     await settle();
 
@@ -332,7 +334,142 @@ cat "$f"
 
     // 14. The controller tells the panel when a new model arrives (source check: the socket is not run here).
     const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
-    assert.ok(/Received a new model[\s\S]{0,600}OCPCADController\.modelEmitter\.fire\(\)/.test(src));
+    assert.ok(/Received a new model[\s\S]{0,600}this\.onModelMessage\(data\)/.test(src));
+    assert.ok(/"started"[\s\S]{0,60}this\.onPageStarted\(\)/.test(src));
+    assert.ok(/socket\.on\("error"[\s\S]{0,40}this\.onConnectionError\(error\)/.test(src), "an error of one connection must not end the extension host");
+    assert.ok(/set_active_file"[\s\S]{0,100}this\.onSetActiveFile\(cmd\)/.test(src));
+
+    // 15. The engine is told the numbering and the state of the model on screen, if cad-studio pushed it.
+    const lastArgs = () => fs.readFileSync(path.join(dir, "last_args"), "utf8").trim();
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("--part /A"), "nothing is claimed about a model of unknown origin: " + lastArgs());
+    ctx.cadStudioModel = { path: mainFile, pythonEnumeration: true, state: "s1" };
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("--part /A --python-enumeration on --view-state s1"), lastArgs());
+    ctx.cadStudioModel = { path: mainFile, pythonEnumeration: false, state: "s2" };
+    await click("btnSendChat");
+    assert.ok(!clip.includes("checks_status"), "a review of another state must not go into the prompt: " + clip);
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("--python-enumeration off --view-state s2"), lastArgs());
+    ctx.cadStudioModel = { path: otherFile, pythonEnumeration: false, state: "s2" };
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("--part /A"), "a state of another file is not used: " + lastArgs());
+    ctx.cadStudioModel = { path: mainFile, pythonEnumeration: true, state: "s3" };
+    setCtx([]);
+    await click("btnInspect");
+    assert.ok(!lastArgs().includes("--p"), "a whole-file review has no part and no numbering: " + lastArgs());
+
+    // 16. The controller: a new model forgets file, state and selection; set_active_file sets them.
+    const status = [];
+    const c = new OCPCADController({}, 3939, {}, {});
+    const sub = OCPCADController.onDidChangeContext((x) => status.push(x));
+    const MODEL = JSON.stringify({ type: "data", data: { shapes: { parts: [{}] } }, config: {} });
+    c.onPageStarted();
+    c.onStatusMessage({ command: "status", text: { model_seq: 0 } });
+    for (let i = 0; i < 4; i++) c.onModelMessage(MODEL);
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abc" });
+    const page = (text) => c.onStatusMessage({ command: "status", text });
+    page({ selected: { "/X/faces": [1] }, selection_seq: 1, selectedText: "1", zoom: 2, model_seq: 4 });
+    assert.deepStrictEqual(c.statusReply().text.selectedShapeIDs, ["/X/faces/faces_1"]);
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abc" });
+    const model = { path: "/r.yaml", pythonEnumeration: false, state: "abc" };
+    assert.deepStrictEqual(c.statusReply().text.cadStudioModel, model);
+    assert.deepStrictEqual(c.getSelectionContext().cadStudioModel, model);
+    assert.strictEqual(c.statusReply().text.activeFile, "/r.yaml");
+    const events = status.length;
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abd" });
+    assert.strictEqual(status.length, events + 1, "another state of the same file is a change");
+    c.onModelMessage(MODEL);
+    const after = c.statusReply();
+    assert.ok(!("cadStudioModel" in after.text) && !("activeFile" in after.text), JSON.stringify(after));
+    assert.deepStrictEqual(after.text.selectedShapeIDs, [], "IDs of the model before are not a selection in this one");
+    assert.strictEqual(after.text.zoom, 2);
+
+    // 17. Clicks, as the page reports them: state keys come again with every message, counters tell a new click.
+    const sel = () => c.getSelectionContext().selectedShapeIDs;
+    page({ selected: { "/X/faces": [1, 2] }, selection_seq: 2, model_seq: 4 });
+    assert.deepStrictEqual(sel(), [], "a click reported late, on the model before, is not one on this model");
+    page({ selected: {}, selection_seq: 3, model_seq: 5 });
+    page({ selected: { "/X/faces": [1, 2], "/Y/edges": [7], "/Y/vertices": [0], "/Z/solids": [0] }, selection_seq: 4, model_seq: 5 });
+    const four = ["/X/faces/faces_1", "/X/faces/faces_2", "/Y", "/Z"];
+    assert.deepStrictEqual(sel(), four, "faces stay faces, an edge, a vertex and a solid stand for their part");
+    page({ selected: { "/X/faces": [1, 2] }, selection_seq: 4, zoom: 3, model_seq: 5 });
+    assert.deepStrictEqual(sel(), four, "a camera move changes no selection");
+    page({ lastPick: { component: "/P/Screw(1)/faces/faces_3" }, pick_seq: 1, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/P/Screw(1)/faces/faces_3"], "a double-click is the newest click");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selected: {}, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/Q"]);
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selectedShapeIDs: [], selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/Q"], "a measuring tool going off does not undo a double-click");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selectedShapeIDs: ["/M/edges/edges_1", false], selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/M"], "the measuring tools add a boolean, which is no ID");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, zoom: 4, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/M"], "an old double-click does not come back");
+    page({ selectedShapeIDs: [], pick_seq: 2, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), []);
+    page({ selected: { "/X/faces": [9] }, selection_seq: 5, model_seq: 5 });
+    page({ selected: {}, selection_seq: 6, model_seq: 5 });
+    assert.deepStrictEqual(sel(), [], "Escape clears");
+    // Two models on their way: a click on the first is not one on the second, and does not stay.
+    c.onModelMessage(MODEL);
+    c.onModelMessage(MODEL);
+    page({ lastPick: { component: "/Old" }, pick_seq: 10, selection_seq: 6, model_seq: 5 });
+    page({ lastPick: { component: "/Between" }, pick_seq: 11, selection_seq: 6, model_seq: 6 });
+    assert.deepStrictEqual(sel(), []);
+    page({ lastPick: { component: "/Between" }, pick_seq: 11, selection_seq: 6, model_seq: 7 });
+    assert.deepStrictEqual(sel(), [], "the click on the model between does not come back");
+    page({ lastPick: { component: "/New" }, pick_seq: 12, selection_seq: 6, model_seq: 7 });
+    assert.deepStrictEqual(sel(), ["/New"]);
+    page({ pick_seq: 12, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), [], "a model that was not counted here still ends the selection");
+    // A message the page does not count (clear, nothing to show) must not make every later click look old.
+    for (const other of ['{"type":"clear"}', '{"type":"data","data":{"shapes":{"parts":[]}}}', "{broken"]) c.onModelMessage(other);
+    page({ lastPick: { component: "/After" }, pick_seq: 13, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), ["/After"]);
+    c.onModelMessage(" ".repeat(1024 * 1024 + 1));
+    page({ lastPick: { component: "/Big" }, pick_seq: 14, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), [], "a large message is a model");
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: true, state: "s" });
+    c.onPageStarted();
+    assert.ok(!("cadStudioModel" in c.statusReply().text) && !("activeFile" in c.statusReply().text), "a reloaded page shows the logo");
+    c.onModelMessage(MODEL); // lost: the page has not reported anything yet, so it may not listen
+    c.onModelMessage(MODEL);
+    page({ model_seq: 1 });
+    page({ lastPick: { component: "/First" }, pick_seq: 1, model_seq: 1 });
+    assert.deepStrictEqual(sel(), ["/First"], "a reloaded page counts from 1, and a lost model is not waited for");
+    const animation = JSON.stringify({ data: [" ".repeat(1024 * 1024)], type: "animation", config: { speed: 1 } });
+    c.onModelMessage(animation);
+    page({ lastPick: { component: "/Moving" }, pick_seq: 2, model_seq: 1 });
+    assert.deepStrictEqual(sel(), ["/Moving"], "a large animation is not a model");
+    // A model too large to receive: the picture stays the old one, so the file named next is not its file.
+    c.onSetActiveFile({ path: "/f.yaml", python_enumeration: true, state: "f" });
+    c.onConnectionError(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
+    assert.strictEqual(c.statusReply().text.activeFile, "/f.yaml", "another broken connection changes nothing");
+    c.onConnectionError(Object.assign(new Error("Max payload size exceeded"), { code: "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" }));
+    assert.deepStrictEqual(sel(), []);
+    assert.strictEqual(c.onSetActiveFile({ path: "/g.yaml", python_enumeration: true, state: "g" }), false);
+    assert.ok(!("cadStudioModel" in c.statusReply().text) && !("activeFile" in c.statusReply().text), "the refused file is not on screen");
+    c.onModelMessage(MODEL);
+    assert.strictEqual(c.onSetActiveFile({ path: "/g.yaml", python_enumeration: true, state: "g" }), true, "the next model ends the refusal");
+    page({ model_seq: 2 });
+    c.onModelMessage(MODEL);
+    for (const bad of [null, "x", { selected: 3, selection_seq: 7 }, { lastPick: null, pick_seq: 30 }, { selected: { "/X/faces": 1 }, selection_seq: 8 }]) {
+        page(bad);
+        assert.deepStrictEqual(sel(), []);
+    }
+
+    // 18. The prompt names the state its IDs belong to, and says to resolve them before the first edit.
+    const { buildAiPromptPacket } = require(path.join(out, "aiStudioPanel.js"));
+    const packet = (extra) =>
+        buildAiPromptPacket({ action: "custom", prompt: "remove these", context: { activeFile: "/r.yaml", selectedShapeIDs: ["/S(0)", "/S(1)"], selectedText: "", port: 1, ...extra } });
+    const known = packet({ cadStudioModel: { path: "/r.yaml", pythonEnumeration: true, state: "abc-on" } });
+    assert.ok(known.includes('"viewState": "abc-on"') && known.includes("resolve_ids"), known);
+    assert.ok(!packet({}).includes("viewState") && !packet({ cadStudioModel: { path: "/other.yaml", pythonEnumeration: true, state: "abc-on" } }).includes("viewState"));
+    for (const bad of [{ path: "/r.yaml" }, { path: "/r.yaml", python_enumeration: "on", state: "s" }, { path: "", python_enumeration: true, state: "s" }, { path: "/r.yaml", python_enumeration: true, state: "" }]) {
+        c.onSetActiveFile(bad);
+        assert.ok(!("cadStudioModel" in c.statusReply().text), JSON.stringify(bad));
+    }
+    sub.dispose();
 
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("aiStudio page tests passed");

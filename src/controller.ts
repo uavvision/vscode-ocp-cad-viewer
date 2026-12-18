@@ -26,6 +26,7 @@ import { StatusManagerProvider } from "./statusManager";
 import { getPythonPath, getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
+import { isModel, SelectionTracker } from "./viewerSelection";
 
 /**
  * The modifier keys for the platform VS Code runs on - where the keys are
@@ -58,8 +59,18 @@ interface Message {
     data: string | undefined;
 }
 
+/** What cad-studio said about the model it pushed. Known only while that model is the one on screen. */
+export interface CadStudioModel {
+    path: string;
+    /** Repeated names are Screw(0), Screw(1) when true; Screw, Screw(2) when false. */
+    pythonEnumeration: boolean;
+    /** Fingerprint of the shown state, compared by cad-studio with the file's present state. */
+    state: string;
+}
+
 export interface SelectionContext {
     activeFile?: string;
+    cadStudioModel?: CadStudioModel;
     selectedShapeIDs: string[];
     selectedText: string;
     port: number;
@@ -88,6 +99,10 @@ export class OCPCADController {
     // viewer has reported anything changed yet.
     viewer_message: Record<string, any> = {};
     activeFile: string | undefined = undefined;
+    private cadStudioModel: CadStudioModel | undefined = undefined;
+    private selection = new SelectionTracker();
+    /** The newest model was too large to receive: the picture is an older one, whatever file is named next. */
+    private modelRefused = false;
     splash: boolean = true;
     private webviewReady = false;
     private webviewReadyResolve: (() => void) | undefined;
@@ -135,9 +150,98 @@ export class OCPCADController {
         this.emitContextIfChanged();
     }
 
+    /**
+     * A new model arrived. Until its sender says which file it is (`set_active_file`), nothing is known about
+     * it: the file, the numbering and the selected IDs all belonged to the model before it.
+     */
+    public onModelMessage(data: string): void {
+        this.modelRefused = false;
+        this.activeFile = undefined;
+        this.cadStudioModel = undefined;
+        this.selection.newModel(isModel(data));
+        OCPCADController.modelEmitter.fire();
+        this.emitContextIfChanged();
+    }
+
+    /** A connection failed. A message above `maxPayload` is taken for a model that never reaches
+     *  the page: its kind is not known, and forgetting the file of a good model is the safe mistake. */
+    public onConnectionError(error: Error & { code?: string }): void {
+        output.error(`OCPCADController.connection: ${error.message}`);
+        if (error.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
+            return;
+        }
+        this.modelRefused = true;
+        this.activeFile = undefined;
+        this.cadStudioModel = undefined;
+        this.selection.newModel(false);
+        this.emitContextIfChanged();
+        vscode.window.showErrorMessage(
+            "OCP CAD Viewer: a message above the 256 MB limit was not received. The view may still have the model before it; "
+            + "show a smaller model before you select parts."
+        );
+    }
+
+    /** The page was loaded (again): it shows the logo, and counts models and clicks from 1. */
+    public onPageStarted(): void {
+        this.selection = new SelectionTracker();
+        this.modelRefused = false;
+        this.activeFile = undefined;
+        this.cadStudioModel = undefined;
+        this.emitContextIfChanged();
+    }
+
+    /** A status message of the page: camera, tool, tree, and every click. */
+    public onStatusMessage(message: Record<string, any>): void {
+        this.viewer_message = message;
+        this.selection.update(message.text);
+        this.emitContextIfChanged();
+    }
+
+    /** `set_active_file` from Python: the file of the model just shown, and from cad-studio also its state.
+     *  False: refused, the model of this file never arrived. */
+    public onSetActiveFile(cmd: Record<string, any>): boolean {
+        if (this.modelRefused) {
+            return false;
+        }
+        const path = typeof cmd.path === "string" && cmd.path.trim() ? cmd.path : undefined;
+        this.cadStudioModel =
+            path !== undefined &&
+            typeof cmd.python_enumeration === "boolean" &&
+            typeof cmd.state === "string" &&
+            cmd.state !== ""
+                ? { path, pythonEnumeration: cmd.python_enumeration, state: cmd.state }
+                : undefined;
+        this.activeFile = path;
+        this.emitContextIfChanged();
+        return true;
+    }
+
+    /** The reply to Python's `status`: what the viewer reported, and what is known about the shown file. */
+    public statusReply(): Record<string, any> {
+        const msg = this.viewer_message ?? {};
+        const text = typeof msg.text === "object" && msg.text !== null ? msg.text : {};
+        return {
+            ...msg,
+            command: msg.command ?? "status",
+            text: {
+                ...text,
+                // Not the page's own two fields: it sends them once, with the click, and for the measuring tools only.
+                selectedShapeIDs: this.selection.ids,
+                selectedText: this.selection.text,
+                ...(this.activeFile ? { activeFile: this.activeFile } : {}),
+                ...(this.cadStudioModel ? { cadStudioModel: this.cadStudioModel } : {})
+            }
+        };
+    }
+
     private emitContextIfChanged(): void {
         const ctx = this.getSelectionContext();
-        const key = JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs, ctx.selectedText]);
+        const key = JSON.stringify([
+            ctx.activeFile ?? "",
+            ctx.cadStudioModel ?? null,
+            ctx.selectedShapeIDs,
+            ctx.selectedText
+        ]);
         if (key === this.lastContextKey) {
             return;
         }
@@ -146,14 +250,11 @@ export class OCPCADController {
     }
 
     public getSelectionContext(): SelectionContext {
-        const text =
-            typeof this.viewer_message?.text === "object" && this.viewer_message.text !== null
-                ? this.viewer_message.text
-                : {};
         return {
             activeFile: this.activeFile,
-            selectedShapeIDs: Array.isArray(text.selectedShapeIDs) ? text.selectedShapeIDs : [],
-            selectedText: typeof text.selectedText === "string" ? text.selectedText : "",
+            ...(this.cadStudioModel ? { cadStudioModel: this.cadStudioModel } : {}),
+            selectedShapeIDs: this.selection.ids,
+            selectedText: this.selection.text,
             port: this.port
         };
     }
@@ -300,11 +401,11 @@ export class OCPCADController {
                     this.view.onDidReceiveMessage((message) => {
                         const msg = message;
                         if (msg.command === "status") {
-                            this.viewer_message = message;
-                            this.emitContextIfChanged();
+                            this.onStatusMessage(message);
                         } else if (msg.command === "log") {
                             output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
                         } else if (msg.command === "started") {
+                            this.onPageStarted();
                             this.logo();
                             this.webviewReady = true;
                             this.webviewReadyResolve?.();
@@ -356,6 +457,9 @@ export class OCPCADController {
             wss.on("connection", (socket) => {
                 // output.info("OCPCADController.connection: Client connected");
 
+                // Without a listener an error would end the extension host.
+                socket.on("error", (error) => this.onConnectionError(error));
+
                 socket.on("message", (message) => {
                     try {
                         const raw_data = message.toString();
@@ -365,20 +469,7 @@ export class OCPCADController {
                         if (messageType === "C") {
                             var cmd = JSON.parse(data);
                             if (cmd === "status") {
-                                const msg = this.viewer_message ?? {};
-                                const existingText =
-                                    typeof msg.text === "object" && msg.text !== null
-                                        ? msg.text
-                                        : {};
-                                const reply = {
-                                    ...msg,
-                                    command: msg.command ?? "status",
-                                    text: {
-                                        ...existingText,
-                                        ...(this.activeFile ? { activeFile: this.activeFile } : {})
-                                    }
-                                };
-                                socket.send(JSON.stringify(reply));
+                                socket.send(JSON.stringify(this.statusReply()));
                             } else if (cmd === "config") {
                                 socket.send(JSON.stringify(this.config()));
                             } else if (cmd.type === "screenshot") {
@@ -386,12 +477,10 @@ export class OCPCADController {
                             } else if (cmd.type === "set_relative_time") {
                                 this.view?.postMessage(JSON.stringify(cmd));
                             } else if (cmd.type === "set_active_file") {
-                                this.setActiveFile(
-                                    typeof cmd.path === "string" && cmd.path.trim()
-                                        ? cmd.path
-                                        : undefined
+                                const ok = this.onSetActiveFile(cmd);
+                                socket.send(
+                                    JSON.stringify(ok ? { ok } : { ok, error: "a message above the size limit was not received" })
                                 );
-                                socket.send(JSON.stringify({ ok: true }));
                             }
                         } else if (messageType === "D") {
                             output.debug("OCPCADController.messages: Received a new model");
@@ -400,7 +489,7 @@ export class OCPCADController {
                             );
                             this.view?.postMessage(data);
                             output.debug("OCPCADController.messages: Posted model to view");
-                            OCPCADController.modelEmitter.fire();
+                            this.onModelMessage(data);
                             if (this.splash) {
                                 this.splash = false;
                             }

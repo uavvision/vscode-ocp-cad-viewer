@@ -81,6 +81,11 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
         selectedText: input.context.selectedText,
         viewerPort: input.context.port
     };
+    const shown = input.context.cadStudioModel;
+    const stateKnown = sel.length > 0 && shown !== undefined && shown.path === input.context.activeFile;
+    if (stateKnown) {
+        ctxPayload.viewState = shown.state;
+    }
     if (input.componentRef && input.componentRef.trim()) {
         ctxPayload.componentReference = input.componentRef.trim();
     }
@@ -95,11 +100,31 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
     lines.push("```");
     lines.push("");
     lines.push(`> ${ACTION_TOOL_HINTS[input.action] ?? ACTION_TOOL_HINTS.custom}`);
+    if (stateKnown) {
+        // Every edit renumbers repeated names, so a viewer ID is good only until the first one.
+        lines.push(
+            "> The selected IDs belong to `viewState`. Before the first edit, turn all of them into stable IDs with " +
+                "`resolve_ids` (pass `view_state`), and use only stable IDs in edits."
+        );
+    }
     return lines.join("\n");
 }
 
 export function contextKey(ctx: SelectionContext): string {
-    return JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs]);
+    return JSON.stringify([ctx.activeFile ?? "", ctx.cadStudioModel ?? null, ctx.selectedShapeIDs]);
+}
+
+/**
+ * What gives a clicked ID its meaning: the numbering of repeated names and the state on screen. The engine refuses an
+ * ID of another state. Known only for a model that cad-studio pushed; for any other model nothing is claimed, and the
+ * engine refuses an ID that could mean two parts.
+ */
+export function shownModelArgs(ctx: SelectionContext): string[] {
+    const shown = ctx.cadStudioModel;
+    if (!shown || shown.path !== ctx.activeFile) {
+        return [];
+    }
+    return ["--python-enumeration", shown.pythonEnumeration ? "on" : "off", "--view-state", shown.state];
 }
 
 export function isAllowedExternalUrl(raw: string): boolean {
@@ -241,6 +266,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         const args = ["review", ctx.activeFile];
         if (ctx.selectedShapeIDs.length > 0) {
             args.push("--part", ctx.selectedShapeIDs[0]);
+            args.push(...shownModelArgs(ctx));
         }
         // Only the answer to the latest click, for the file and selection still current, may reach the panel.
         const seq = ++this.inspectSeq;
@@ -335,6 +361,9 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
         const target = ctx.selectedShapeIDs[0] || path.basename(ctx.activeFile);
         const args = ["note", "add", ctx.activeFile, "--target", target, "--comment", comment];
+        if (ctx.selectedShapeIDs.length > 0) {
+            args.push(...shownModelArgs(ctx));
+        }
         const ref = String(payload?.componentRef ?? "").trim();
         if (ref && isAllowedExternalUrl(ref)) {
             args.push("--ref-url", ref);
