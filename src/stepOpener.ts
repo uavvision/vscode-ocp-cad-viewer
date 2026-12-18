@@ -168,7 +168,10 @@ export async function openCadFileInViewer(
                 const { stdout, stderr } = await execFileAsync(cli, args, {
                     maxBuffer: 16 * 1024 * 1024
                 });
-                controller!.setActiveFile(filePath);
+                // cad-studio has named the file itself, with its resolved path; this is for an older cad-studio.
+                if (!controller!.activeFile) {
+                    controller!.setActiveFile(filePath);
+                }
                 if (stdout.trim()) {
                     output.debug(`stepOpener stdout: ${stdout.trim()}`);
                 }

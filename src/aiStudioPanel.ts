@@ -99,13 +99,20 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
 }
 
 export function contextKey(ctx: SelectionContext): string {
-    return JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs]);
+    return JSON.stringify([ctx.activeFile ?? "", ctx.cadStudioModel ?? null, ctx.selectedShapeIDs]);
 }
 
-function pythonEnumerationSetting(): boolean {
-    return vscode.workspace
-        .getConfiguration("OcpCadViewer.render")
-        .get<boolean>("python_enumeration", true);
+/**
+ * What gives a clicked ID its meaning: the numbering of repeated names and the state on screen. The engine refuses an
+ * ID of another state. Known only for a model that cad-studio pushed; for any other model nothing is claimed, and the
+ * engine refuses an ID that could mean two parts.
+ */
+export function shownModelArgs(ctx: SelectionContext): string[] {
+    const shown = ctx.cadStudioModel;
+    if (!shown || shown.path !== ctx.activeFile) {
+        return [];
+    }
+    return ["--python-enumeration", shown.pythonEnumeration ? "on" : "off", "--view-state", shown.state];
 }
 
 export function isAllowedExternalUrl(raw: string): boolean {
@@ -120,8 +127,6 @@ export function isAllowedExternalUrl(raw: string): boolean {
 export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     private view: vscode.WebviewView | undefined;
     private readonly disposables: vscode.Disposable[] = [];
-    /** How the shown model numbers repeated names; a later change of the setting does not rename it. */
-    private shownEnumeration = pythonEnumerationSetting();
 
     constructor(
         private readonly getController: () => OCPCADController | undefined,
@@ -193,7 +198,6 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
 
     /** A new model arrived: the review and a running inspection are about an older one. */
     private onNewModel(): void {
-        this.shownEnumeration = pythonEnumerationSetting();
         const had = this.review !== undefined || this.running;
         this.inspectSeq++;
         this.running = false;
@@ -250,8 +254,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         const args = ["review", ctx.activeFile];
         if (ctx.selectedShapeIDs.length > 0) {
             args.push("--part", ctx.selectedShapeIDs[0]);
-            // Screw(1) is the second or the first repeated part, depending on this.
-            args.push("--python-enumeration", this.shownEnumeration ? "on" : "off");
+            args.push(...shownModelArgs(ctx));
         }
         // Only the answer to the latest click, for the file and selection still current, may reach the panel.
         const seq = ++this.inspectSeq;
@@ -346,6 +349,9 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
         const target = ctx.selectedShapeIDs[0] || path.basename(ctx.activeFile);
         const args = ["note", "add", ctx.activeFile, "--target", target, "--comment", comment];
+        if (ctx.selectedShapeIDs.length > 0) {
+            args.push(...shownModelArgs(ctx));
+        }
         const ref = String(payload?.componentRef ?? "").trim();
         if (ref && isAllowedExternalUrl(ref)) {
             args.push("--ref-url", ref);
