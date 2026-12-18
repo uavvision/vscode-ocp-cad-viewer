@@ -9,6 +9,11 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import * as output from "./output";
 import { OCPCADController, SelectionContext } from "./controller";
+import { buildAiStudioHtml } from "./aiStudioHtml";
+import { describeReview } from "./aiReviewView";
+import { buildClaudeLink, CLAUDE_CODE_EXTENSION_ID } from "./aiPromptLink";
+
+export { buildAiStudioHtml };
 
 const execFileAsync = promisify(execFile);
 
@@ -40,7 +45,7 @@ export interface PromptPacketInput {
         bbox_size?: number[];
         face_count?: number;
         installed_part_id?: string;
-        collision_count?: number;
+        checks_status?: string;
     } | null;
 }
 
@@ -102,353 +107,6 @@ export function isAllowedExternalUrl(raw: string): boolean {
     } catch {
         return false;
     }
-}
-
-export function buildAiStudioHtml(cspSource: string, nonce: string): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src ${cspSource};" />
-<style nonce="${nonce}">
-  body {
-    font-family: var(--vscode-font-family);
-    font-size: var(--vscode-font-size);
-    color: var(--vscode-foreground);
-    padding: 10px;
-    margin: 0;
-  }
-  .section {
-    border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.25));
-    border-radius: 4px;
-    padding: 8px;
-    margin-bottom: 10px;
-  }
-  .section h3 {
-    margin: 0 0 6px 0;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    opacity: 0.85;
-  }
-  .mono {
-    font-family: var(--vscode-editor-font-family, monospace);
-    font-size: 11px;
-    word-break: break-all;
-  }
-  .muted { opacity: 0.75; font-size: 11px; }
-  .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
-  input[type="text"], select, textarea {
-    width: 100%;
-    box-sizing: border-box;
-    background: var(--vscode-input-background);
-    color: var(--vscode-input-foreground);
-    border: 1px solid var(--vscode-input-border, transparent);
-    border-radius: 3px;
-    padding: 5px 6px;
-    font-family: inherit;
-    font-size: 12px;
-  }
-  textarea { min-height: 70px; resize: vertical; }
-  button {
-    background: var(--vscode-button-background);
-    color: var(--vscode-button-foreground);
-    border: none;
-    border-radius: 3px;
-    padding: 5px 9px;
-    cursor: pointer;
-    font-size: 11px;
-  }
-  button.secondary {
-    background: var(--vscode-button-secondaryBackground);
-    color: var(--vscode-button-secondaryForeground);
-  }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .pill {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 10px;
-    font-size: 10px;
-    background: var(--vscode-badge-background);
-    color: var(--vscode-badge-foreground);
-    margin-right: 4px;
-  }
-  .pill.warn { background: #a86400; color: #fff; }
-  .pill.err { background: #b42318; color: #fff; }
-  .pill.ok { background: #1d6f42; color: #fff; }
-  .box {
-    margin-top: 6px;
-    padding: 6px;
-    border-radius: 3px;
-    background: var(--vscode-textCodeBlock-background);
-    font-size: 11px;
-    line-height: 1.45;
-  }
-  a.ext-link {
-    color: var(--vscode-textLink-foreground);
-    cursor: pointer;
-    text-decoration: underline;
-  }
-  .status-line {
-    font-size: 11px;
-    min-height: 16px;
-    margin-top: 4px;
-    opacity: 0.85;
-  }
-</style>
-</head>
-<body>
-  <div class="section">
-    <h3>Active 3D Selection</h3>
-    <div id="activeFile" class="mono muted">No active STEP / assembly file</div>
-    <div id="selectionInfo" class="mono" style="margin-top:4px;">Click a part or face in 3D viewer</div>
-    <div class="row">
-      <button id="btnInspect">Inspect Element</button>
-      <button id="btnRefresh" class="secondary">Refresh</button>
-      <button id="btnBom" class="secondary">Copy BOM</button>
-    </div>
-    <div id="inspectBox" class="box" style="display:none;"></div>
-  </div>
-
-  <div class="section">
-    <h3>Marketplace / Catalog Reference</h3>
-    <input id="refInput" type="text" placeholder="Paste marketplace URL (DigiKey, McMaster, SIYI, AliExpress...) or MPN / part_id" />
-    <div class="row">
-      <button id="btnFetchRef" class="secondary">Fetch URL</button>
-      <select id="catalogSelect" style="flex:1; min-width:120px;">
-        <option value="">-- Pick curated catalog part --</option>
-      </select>
-    </div>
-    <div id="refBox" class="box" style="display:none;"></div>
-  </div>
-
-  <div class="section">
-    <h3>AI Review &amp; Edit Prompt</h3>
-    <select id="actionSelect">
-      <option value="replace">Replace selected element with component</option>
-      <option value="review">Review selected element (fit, clearances, alternatives)</option>
-      <option value="place">Place component on selected face</option>
-      <option value="compare">Compare marketplace / catalog alternatives</option>
-      <option value="custom">Custom AI edit prompt</option>
-    </select>
-    <div style="margin-top:6px;">
-      <textarea id="promptInput" placeholder="e.g. Replace selected camera with this SIYI A8 Mini link, check nose bay clearance, and update BOM with purchase links."></textarea>
-    </div>
-    <div class="row">
-      <button id="btnSendChat">Send to AI Chat</button>
-      <button id="btnCopyPrompt" class="secondary">Copy Prompt</button>
-      <button id="btnPinNote" class="secondary">Pin Note</button>
-    </div>
-    <div id="statusLine" class="status-line"></div>
-  </div>
-
-  <script nonce="${nonce}">
-    const vscode = acquireVsCodeApi();
-    let currentContext = { activeFile: null, selectedShapeIDs: [], selectedText: "", port: 3939 };
-    let currentPreview = null;
-    let currentReview = null;
-
-    const el = (id) => document.getElementById(id);
-
-    function setStatus(msg) {
-      el("statusLine").textContent = msg || "";
-    }
-
-    function clearEl(node) {
-      while (node.firstChild) node.removeChild(node.firstChild);
-    }
-
-    function addLine(parent, label, value, isMono) {
-      const div = document.createElement("div");
-      const strong = document.createElement("strong");
-      strong.textContent = label + ": ";
-      div.appendChild(strong);
-      const span = document.createElement("span");
-      span.textContent = value;
-      if (isMono) span.className = "mono";
-      div.appendChild(span);
-      parent.appendChild(div);
-    }
-
-    function addLink(parent, label, url) {
-      const div = document.createElement("div");
-      const a = document.createElement("a");
-      a.className = "ext-link";
-      a.textContent = label;
-      a.addEventListener("click", () => vscode.postMessage({ cmd: "openExternal", url }));
-      div.appendChild(a);
-      parent.appendChild(div);
-    }
-
-    function renderContext(ctx) {
-      currentContext = ctx || currentContext;
-      const af = el("activeFile");
-      af.textContent = currentContext.activeFile ? currentContext.activeFile : "No active STEP / assembly file";
-      const si = el("selectionInfo");
-      if (currentContext.selectedShapeIDs && currentContext.selectedShapeIDs.length > 0) {
-        si.textContent = currentContext.selectedShapeIDs.join(", ");
-      } else {
-        si.textContent = "No 3D shape selected (click a part or face in viewer)";
-      }
-    }
-
-    function renderReview(bundle) {
-      currentReview = bundle;
-      const box = el("inspectBox");
-      clearEl(box);
-      if (!bundle) {
-        box.style.display = "none";
-        return;
-      }
-      box.style.display = "block";
-      if (bundle.element && bundle.element.summary) {
-        const p = bundle.element.summary;
-        addLine(box, "Part", p.path, true);
-        addLine(box, "BBox (mm)", p.bbox_size.map((v) => Number(v).toFixed(1)).join(" x "));
-        addLine(box, "Faces", String(p.face_count));
-      }
-      if (bundle.installed_part && bundle.installed_part.catalog_part) {
-        const cp = bundle.installed_part.catalog_part;
-        const badge = cp.geometry_source === "proxy_bbox" ? " [Proxy]" : " [STEP]";
-        addLine(box, "Catalog", cp.name + " (" + cp.id + ")" + badge);
-        if (cp.mass_g != null) addLine(box, "Mass", cp.mass_g + " g");
-        if (cp.url) addLink(box, "Marketplace: " + (cp.mpn || cp.vendor || cp.url), cp.url);
-      }
-      const clearances = bundle.clearances || [];
-      const collisions = clearances.filter((c) => c.status === "collision" || c.status === "error");
-      const tight = clearances.filter((c) => c.status === "tight");
-      const pill = document.createElement("span");
-      if (collisions.length > 0) {
-        pill.className = "pill err";
-        pill.textContent = collisions.length + " collision(s)";
-      } else if (tight.length > 0) {
-        pill.className = "pill warn";
-        pill.textContent = tight.length + " tight clearance(s)";
-      } else {
-        pill.className = "pill ok";
-        pill.textContent = "Clearances OK";
-      }
-      box.appendChild(pill);
-      if (bundle.review_notes && bundle.review_notes.length > 0) {
-        const notePill = document.createElement("span");
-        notePill.className = "pill";
-        notePill.textContent = bundle.review_notes.length + " note(s)";
-        box.appendChild(notePill);
-      }
-    }
-
-    function renderPreview(draft) {
-      currentPreview = draft;
-      const box = el("refBox");
-      clearEl(box);
-      if (!draft) {
-        box.style.display = "none";
-        return;
-      }
-      box.style.display = "block";
-      addLine(box, "Marketplace", (draft.marketplace || "web") + (draft.sku ? " / SKU " + draft.sku : ""));
-      if (draft.title) addLine(box, "Title", draft.title);
-      if (draft.mpn) addLine(box, "MPN", draft.mpn);
-      if (draft.price_usd != null) addLine(box, "Price", "$" + draft.price_usd);
-      if (draft.extracted_bbox_mm) {
-        addLine(box, "Dims (mm)", draft.extracted_bbox_mm.join(" x "));
-      }
-      if (draft.fetch_status && draft.fetch_status !== "ok") {
-        addLine(box, "Fetch", draft.fetch_status + (draft.fetch_error ? " (" + draft.fetch_error + ")" : ""));
-      }
-      if (draft.url) addLink(box, "Open listing", draft.url);
-    }
-
-    function populateCatalog(parts) {
-      const sel = el("catalogSelect");
-      clearEl(sel);
-      const first = document.createElement("option");
-      first.value = "";
-      first.textContent = "-- Pick curated catalog part (" + (parts || []).length + ") --";
-      sel.appendChild(first);
-      for (const p of parts || []) {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = "[" + p.category + "] " + p.name + " (" + p.mass_g + "g)";
-        sel.appendChild(opt);
-      }
-    }
-
-    function collectPromptPayload() {
-      const summary = currentReview && currentReview.element && currentReview.element.summary
-        ? {
-            bbox_size: currentReview.element.summary.bbox_size,
-            face_count: currentReview.element.summary.face_count,
-            installed_part_id: currentReview.installed_part?.catalog_part?.id,
-            collision_count: (currentReview.clearances || []).filter((c) => c.status === "collision").length
-          }
-        : null;
-      return {
-        action: el("actionSelect").value,
-        prompt: el("promptInput").value,
-        componentRef: el("refInput").value,
-        marketplacePreview: currentPreview,
-        reviewSummary: summary
-      };
-    }
-
-    el("btnRefresh").addEventListener("click", () => vscode.postMessage({ cmd: "refresh" }));
-    el("btnInspect").addEventListener("click", () => {
-      setStatus("Inspecting selected element...");
-      vscode.postMessage({ cmd: "inspectSelected" });
-    });
-    el("btnBom").addEventListener("click", () => {
-      setStatus("Generating Markdown BOM...");
-      vscode.postMessage({ cmd: "copyBom" });
-    });
-    el("btnFetchRef").addEventListener("click", () => {
-      const url = el("refInput").value.trim();
-      if (!url) {
-        setStatus("Paste a marketplace URL first.");
-        return;
-      }
-      setStatus("Fetching marketplace metadata...");
-      vscode.postMessage({ cmd: "fetchMarketplace", url });
-    });
-    el("catalogSelect").addEventListener("change", (e) => {
-      const val = e.target.value;
-      if (val) {
-        el("refInput").value = val;
-        currentPreview = null;
-        renderPreview(null);
-      }
-    });
-    el("btnSendChat").addEventListener("click", () => {
-      vscode.postMessage({ cmd: "sendToChat", payload: collectPromptPayload() });
-    });
-    el("btnCopyPrompt").addEventListener("click", () => {
-      vscode.postMessage({ cmd: "copyPrompt", payload: collectPromptPayload() });
-    });
-    el("btnPinNote").addEventListener("click", () => {
-      vscode.postMessage({ cmd: "pinNote", payload: collectPromptPayload() });
-    });
-
-    window.addEventListener("message", (event) => {
-      const msg = event.data || {};
-      if (msg.type === "context") {
-        renderContext(msg.context);
-      } else if (msg.type === "catalog") {
-        populateCatalog(msg.parts);
-      } else if (msg.type === "review") {
-        renderReview(msg.bundle);
-        setStatus("Element review updated.");
-      } else if (msg.type === "marketplacePreview") {
-        renderPreview(msg.draft);
-        setStatus("Marketplace metadata fetched.");
-      } else if (msg.type === "status") {
-        setStatus(msg.message);
-      }
-    });
-
-    vscode.postMessage({ cmd: "ready" });
-  </script>
-</body>
-</html>`;
 }
 
 export class AiStudioViewProvider implements vscode.WebviewViewProvider {
@@ -524,6 +182,8 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
+    private inspectSeq = 0;
+
     private async handleInspectSelected(): Promise<void> {
         const ctx = this.currentContext();
         if (!ctx.activeFile) {
@@ -534,11 +194,23 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         if (ctx.selectedShapeIDs.length > 0) {
             args.push("--part", ctx.selectedShapeIDs[0]);
         }
+        // Only the answer to the latest click may reach the panel.
+        const seq = ++this.inspectSeq;
+        const target = ctx.selectedShapeIDs[0] ?? path.basename(ctx.activeFile);
+        this.postMessage({ type: "busy", on: true, message: `Inspecting ${target}...` });
         try {
             const bundle = await this.runCadStudioJson(args);
-            this.postMessage({ type: "review", bundle });
+            if (seq !== this.inspectSeq) {
+                return;
+            }
+            this.postMessage({ type: "busy", on: false });
+            this.postMessage({ type: "review", bundle, view: describeReview(bundle) });
         } catch (err: any) {
+            if (seq !== this.inspectSeq) {
+                return;
+            }
             const msg = err?.stderr || err?.message || String(err);
+            this.postMessage({ type: "busy", on: false });
             this.postMessage({ type: "status", message: `Inspect failed: ${msg}` });
         }
     }
@@ -607,6 +279,10 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
+    private claudeCodeInstalled(): boolean {
+        return vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID) !== undefined;
+    }
+
     private async handleDispatchPrompt(payload: any, openChat: boolean): Promise<void> {
         const packet = buildAiPromptPacket({
             action: (payload?.action as PromptAction) || "custom",
@@ -617,24 +293,33 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
             reviewSummary: payload?.reviewSummary ?? null
         });
         await vscode.env.clipboard.writeText(packet);
+        let message = "Copied the prompt to the clipboard.";
         if (openChat) {
-            try {
-                await vscode.commands.executeCommand("workbench.action.chat.open", {
-                    query: packet
-                });
-                this.postMessage({ type: "status", message: "Sent CAD prompt to AI Chat (also copied)." });
-                return;
-            } catch {
-                // Fall back cleanly when running in an IDE chat surface without workbench.action.chat.open
-            }
+            message = await this.openClaudeCode(packet);
         }
-        this.postMessage({
-            type: "status",
-            message: "Copied CAD prompt + 3D selection + marketplace ref to clipboard."
-        });
-        vscode.window.showInformationMessage(
-            "Copied CAD AI prompt + 3D selection + marketplace reference to clipboard."
-        );
+        this.postMessage({ type: "status", message });
+        vscode.window.showInformationMessage(message);
+    }
+
+    /** Opens Claude Code through its link; the answer says what was asked, not that the text arrived. */
+    private async openClaudeCode(packet: string): Promise<string> {
+        if (!this.claudeCodeInstalled()) {
+            return "Claude Code extension (anthropic.claude-code) is not installed. The prompt is copied to the clipboard.";
+        }
+        const link = buildClaudeLink(vscode.Uri, vscode.env.uriScheme, packet);
+        let opened = false;
+        try {
+            opened = await vscode.env.openExternal(link.uri as vscode.Uri);
+        } catch (err: any) {
+            output.debug(`aiStudio: opening Claude Code failed: ${err?.message ?? err}`);
+        }
+        if (!opened) {
+            return "Could not open the Claude Code link. The prompt is copied to the clipboard: paste it.";
+        }
+        if (link.kind === "empty") {
+            return `Prompt too long for a link (${link.length} characters): opened Claude Code without it. Paste it from the clipboard.`;
+        }
+        return "Asked Claude Code to open with the prompt, and copied the prompt to the clipboard. Check that the text is in the message box; if not, paste it.";
     }
 
     private async handleMessage(msg: any): Promise<void> {
