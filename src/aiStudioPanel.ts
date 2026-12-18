@@ -81,6 +81,11 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
         selectedText: input.context.selectedText,
         viewerPort: input.context.port
     };
+    const shown = input.context.cadStudioModel;
+    const stateKnown = sel.length > 0 && shown !== undefined && shown.path === input.context.activeFile;
+    if (stateKnown) {
+        ctxPayload.viewState = shown.state;
+    }
     if (input.componentRef && input.componentRef.trim()) {
         ctxPayload.componentReference = input.componentRef.trim();
     }
@@ -95,6 +100,13 @@ export function buildAiPromptPacket(input: PromptPacketInput): string {
     lines.push("```");
     lines.push("");
     lines.push(`> ${ACTION_TOOL_HINTS[input.action] ?? ACTION_TOOL_HINTS.custom}`);
+    if (stateKnown) {
+        // Every edit renumbers repeated names, so a viewer ID is good only until the first one.
+        lines.push(
+            "> The selected IDs belong to `viewState`. Before the first edit, turn all of them into stable IDs with " +
+                "`resolve_ids` (pass `view_state`), and use only stable IDs in edits."
+        );
+    }
     return lines.join("\n");
 }
 

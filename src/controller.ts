@@ -26,6 +26,7 @@ import { StatusManagerProvider } from "./statusManager";
 import { getPythonPath, getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
+import { SelectionTracker } from "./viewerSelection";
 
 /**
  * The modifier keys for the platform VS Code runs on - where the keys are
@@ -99,6 +100,7 @@ export class OCPCADController {
     viewer_message: Record<string, any> = {};
     activeFile: string | undefined = undefined;
     private cadStudioModel: CadStudioModel | undefined = undefined;
+    private selection = new SelectionTracker();
     splash: boolean = true;
     private webviewReady = false;
     private webviewReadyResolve: (() => void) | undefined;
@@ -153,14 +155,15 @@ export class OCPCADController {
     public onModelMessage(): void {
         this.activeFile = undefined;
         this.cadStudioModel = undefined;
-        const text = this.viewer_message?.text;
-        if (typeof text === "object" && text !== null) {
-            this.viewer_message = {
-                ...this.viewer_message,
-                text: { ...text, selectedShapeIDs: [], selectedText: "" }
-            };
-        }
+        this.selection.newModel();
         OCPCADController.modelEmitter.fire();
+        this.emitContextIfChanged();
+    }
+
+    /** A status message of the page: camera, tool, tree, and every click. */
+    public onStatusMessage(message: Record<string, any>): void {
+        this.viewer_message = message;
+        this.selection.update(message.text);
         this.emitContextIfChanged();
     }
 
@@ -187,6 +190,9 @@ export class OCPCADController {
             command: msg.command ?? "status",
             text: {
                 ...text,
+                // Not the page's own two fields: it sends them once, with the click, and for the measuring tools only.
+                selectedShapeIDs: this.selection.ids,
+                selectedText: this.selection.text,
                 ...(this.activeFile ? { activeFile: this.activeFile } : {}),
                 ...(this.cadStudioModel ? { cadStudioModel: this.cadStudioModel } : {})
             }
@@ -209,15 +215,11 @@ export class OCPCADController {
     }
 
     public getSelectionContext(): SelectionContext {
-        const text =
-            typeof this.viewer_message?.text === "object" && this.viewer_message.text !== null
-                ? this.viewer_message.text
-                : {};
         return {
             activeFile: this.activeFile,
             ...(this.cadStudioModel ? { cadStudioModel: this.cadStudioModel } : {}),
-            selectedShapeIDs: Array.isArray(text.selectedShapeIDs) ? text.selectedShapeIDs : [],
-            selectedText: typeof text.selectedText === "string" ? text.selectedText : "",
+            selectedShapeIDs: this.selection.ids,
+            selectedText: this.selection.text,
             port: this.port
         };
     }
@@ -364,11 +366,11 @@ export class OCPCADController {
                     this.view.onDidReceiveMessage((message) => {
                         const msg = message;
                         if (msg.command === "status") {
-                            this.viewer_message = message;
-                            this.emitContextIfChanged();
+                            this.onStatusMessage(message);
                         } else if (msg.command === "log") {
                             output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
                         } else if (msg.command === "started") {
+                            this.selection = new SelectionTracker(); // a new page counts its clicks from 1
                             this.logo();
                             this.webviewReady = true;
                             this.webviewReadyResolve?.();

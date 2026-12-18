@@ -334,6 +334,7 @@ cat "$f"
     // 14. The controller tells the panel when a new model arrives (source check: the socket is not run here).
     const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
     assert.ok(/Received a new model[\s\S]{0,600}this\.onModelMessage\(\)/.test(src));
+    assert.ok(/"started"[\s\S]{0,60}this\.selection = new /.test(src), "a new page counts its clicks from 1");
     assert.ok(/set_active_file"[\s\S]{0,100}this\.onSetActiveFile\(cmd\)/.test(src));
 
     // 15. The engine is told the numbering and the state of the model on screen, if cad-studio pushed it.
@@ -360,7 +361,9 @@ cat "$f"
     const status = [];
     const c = new OCPCADController({}, 3939, {}, {});
     const sub = OCPCADController.onDidChangeContext((x) => status.push(x));
-    c.viewer_message = { command: "status", text: { selectedShapeIDs: ["/X"], selectedText: "x", zoom: 2 } };
+    const page = (text) => c.onStatusMessage({ command: "status", text });
+    page({ selected: { "/X/faces": [1] }, selection_seq: 1, selectedText: "1", zoom: 2, model_seq: 4 });
+    assert.deepStrictEqual(c.statusReply().text.selectedShapeIDs, ["/X/faces/faces_1"]);
     c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abc" });
     const model = { path: "/r.yaml", pythonEnumeration: false, state: "abc" };
     assert.deepStrictEqual(c.statusReply().text.cadStudioModel, model);
@@ -374,6 +377,44 @@ cat "$f"
     assert.ok(!("cadStudioModel" in after.text) && !("activeFile" in after.text), JSON.stringify(after));
     assert.deepStrictEqual(after.text.selectedShapeIDs, [], "IDs of the model before are not a selection in this one");
     assert.strictEqual(after.text.zoom, 2);
+
+    // 17. Clicks, as the page reports them: state keys come again with every message, counters tell a new click.
+    const sel = () => c.getSelectionContext().selectedShapeIDs;
+    page({ selected: { "/X/faces": [1, 2] }, selection_seq: 2, model_seq: 4 });
+    assert.deepStrictEqual(sel(), [], "a click reported late, on the model before, is not one on this model");
+    page({ selected: {}, selection_seq: 3, model_seq: 5 });
+    page({ selected: { "/X/faces": [1, 2], "/Y/edges": [7], "/Y/vertices": [0], "/Z/solids": [0] }, selection_seq: 4, model_seq: 5 });
+    const four = ["/X/faces/faces_1", "/X/faces/faces_2", "/Y", "/Z"];
+    assert.deepStrictEqual(sel(), four, "faces stay faces, an edge, a vertex and a solid stand for their part");
+    page({ selected: { "/X/faces": [1, 2] }, selection_seq: 4, zoom: 3, model_seq: 5 });
+    assert.deepStrictEqual(sel(), four, "a camera move changes no selection");
+    page({ lastPick: { component: "/P/Screw(1)/faces/faces_3" }, pick_seq: 1, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/P/Screw(1)/faces/faces_3"], "a double-click is the newest click");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selected: {}, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/Q"]);
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selectedShapeIDs: [], selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/Q"], "a measuring tool going off does not undo a double-click");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, selectedShapeIDs: ["/M/edges/edges_1", false], selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/M"], "the measuring tools add a boolean, which is no ID");
+    page({ lastPick: { component: "/Q" }, pick_seq: 2, zoom: 4, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), ["/M"], "an old double-click does not come back");
+    page({ selectedShapeIDs: [], pick_seq: 2, selection_seq: 4, model_seq: 5 });
+    assert.deepStrictEqual(sel(), []);
+    page({ selected: { "/X/faces": [9] }, selection_seq: 5, model_seq: 5 });
+    page({ selected: {}, selection_seq: 6, model_seq: 5 });
+    assert.deepStrictEqual(sel(), [], "Escape clears");
+    for (const bad of [null, "x", { selected: 3, selection_seq: 7 }, { lastPick: null, pick_seq: 3 }, { selected: { "/X/faces": 1 }, selection_seq: 8 }]) {
+        page(bad);
+        assert.deepStrictEqual(sel(), []);
+    }
+
+    // 18. The prompt names the state its IDs belong to, and says to resolve them before the first edit.
+    const { buildAiPromptPacket } = require(path.join(out, "aiStudioPanel.js"));
+    const packet = (extra) =>
+        buildAiPromptPacket({ action: "custom", prompt: "remove these", context: { activeFile: "/r.yaml", selectedShapeIDs: ["/S(0)", "/S(1)"], selectedText: "", port: 1, ...extra } });
+    const known = packet({ cadStudioModel: { path: "/r.yaml", pythonEnumeration: true, state: "abc-on" } });
+    assert.ok(known.includes('"viewState": "abc-on"') && known.includes("resolve_ids"), known);
+    assert.ok(!packet({}).includes("viewState") && !packet({ cadStudioModel: { path: "/other.yaml", pythonEnumeration: true, state: "abc-on" } }).includes("viewState"));
     for (const bad of [{ path: "/r.yaml" }, { path: "/r.yaml", python_enumeration: "on", state: "s" }, { path: "", python_enumeration: true, state: "s" }, { path: "/r.yaml", python_enumeration: true, state: "" }]) {
         c.onSetActiveFile(bad);
         assert.ok(!("cadStudioModel" in c.statusReply().text), JSON.stringify(bad));
