@@ -62,7 +62,8 @@ export class SelectionTracker {
     private pickSeq: unknown;
     private drawnModel: unknown;
     private sentModels = 0;
-    /** The page has reported something. A model sent before that may be lost, and a lost one must not be waited for. */
+    /** The page has reported something. A model sent before that may be lost, and a lost one must not be waited for.
+     *  Two models sent before it (about 0.1 s) are not told apart until the second is drawn. */
     private listening = false;
 
     get ids(): string[] {

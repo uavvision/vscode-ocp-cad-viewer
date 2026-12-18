@@ -163,7 +163,8 @@ export class OCPCADController {
         this.emitContextIfChanged();
     }
 
-    /** A connection failed. A message above `maxPayload` was a model that now never reaches the page. */
+    /** A connection failed. A message above `maxPayload` is taken for a model that never reaches
+     *  the page: its kind is not known, and forgetting the file of a good model is the safe mistake. */
     public onConnectionError(error: Error & { code?: string }): void {
         output.error(`OCPCADController.connection: ${error.message}`);
         if (error.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
@@ -175,7 +176,8 @@ export class OCPCADController {
         this.selection.newModel(false);
         this.emitContextIfChanged();
         vscode.window.showErrorMessage(
-            "OCP CAD Viewer: the model is too large (limit 256 MB) and is not shown. The view still has the model before it."
+            "OCP CAD Viewer: a message above the 256 MB limit was not received. The view may still have the model before it; "
+            + "show a smaller model before you select parts."
         );
     }
 
@@ -477,7 +479,7 @@ export class OCPCADController {
                             } else if (cmd.type === "set_active_file") {
                                 const ok = this.onSetActiveFile(cmd);
                                 socket.send(
-                                    JSON.stringify(ok ? { ok } : { ok, error: "the model was too large and is not shown" })
+                                    JSON.stringify(ok ? { ok } : { ok, error: "a message above the size limit was not received" })
                                 );
                             }
                         } else if (messageType === "D") {
