@@ -5,11 +5,19 @@ const assert = require("assert");
 const Module = require("module");
 const path = require("path");
 
+class FakeEventEmitter {
+    constructor() {
+        this.event = () => ({ dispose: () => {} });
+    }
+    fire() {}
+}
+
 // Minimal vscode stub so pure helpers in out/stepOpener.js can be unit-tested without Electron
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
     if (request === "vscode") {
         return {
+            EventEmitter: FakeEventEmitter,
             workspace: {
                 getConfiguration: () => ({ get: (_k, def) => def }),
                 workspaceFolders: []

@@ -133,6 +133,11 @@
           "light": "resources/light/paste.svg",
           "dark": "resources/dark/paste.svg"
         }
+      },
+      {
+        "command": "ocpCadViewer.openAiStudio",
+        "title": "OCP CAD Viewer: Open AI Review & Edit Panel",
+        "icon": "$(comment-discussion)"
       }
     ],
     "customEditors": [
@@ -164,6 +169,11 @@
         {
           "id": "ocpCadStatus",
           "name": "Viewer Manager"
+        },
+        {
+          "id": "ocpCadAiStudio",
+          "name": "AI Review & Edit",
+          "type": "webview"
         },
         {
           "id": "ocpCadSetup",
@@ -220,6 +230,11 @@
         },
         {
           "command": "ocpCadViewer.copySelectionForAi",
+          "when": "view == ocpCadStatus",
+          "group": "navigation@0"
+        },
+        {
+          "command": "ocpCadViewer.openAiStudio",
           "when": "view == ocpCadStatus",
           "group": "navigation@0"
         }

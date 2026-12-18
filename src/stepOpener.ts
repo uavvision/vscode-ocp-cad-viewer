@@ -11,6 +11,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import * as output from "./output";
 import { OCPCADController } from "./controller";
+import { AI_STUDIO_VIEW_ID, AiStudioViewProvider } from "./aiStudioPanel";
 
 const execFileAsync = promisify(execFile);
 
@@ -104,12 +105,14 @@ export function buildStepPreviewHtml(
   <p>Sent to the <strong>OCP CAD Viewer</strong> 3D panel. Select any part or face in 3D, then ask your AI chat to inspect, compare catalog proposals, swap devices, or check clearances.</p>
   <div class="actions">
     <button id="reload">Re-send to 3D Viewer</button>
+    <button id="aiStudio" class="secondary">Open AI Review &amp; Edit Panel</button>
     <button id="copy" class="secondary">Copy 3D Selection for AI Chat</button>
     <button id="raw" class="secondary">Open Raw STEP Text</button>
   </div>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     document.getElementById("reload").addEventListener("click", () => vscode.postMessage({ cmd: "reload" }));
+    document.getElementById("aiStudio").addEventListener("click", () => vscode.postMessage({ cmd: "aiStudio" }));
     document.getElementById("copy").addEventListener("click", () => vscode.postMessage({ cmd: "copy" }));
     document.getElementById("raw").addEventListener("click", () => vscode.postMessage({ cmd: "raw" }));
   </script>
@@ -226,6 +229,8 @@ export class StepCustomEditorProvider implements vscode.CustomReadonlyEditorProv
         webviewPanel.webview.onDidReceiveMessage(async (msg) => {
             if (msg.cmd === "reload") {
                 await openCadFileInViewer(document.uri, this.getController);
+            } else if (msg.cmd === "aiStudio") {
+                await vscode.commands.executeCommand("ocpCadViewer.openAiStudio");
             } else if (msg.cmd === "copy") {
                 await copySelectionForAi(this.getController());
             } else if (msg.cmd === "raw") {
@@ -241,12 +246,20 @@ export function registerStepIntegration(
     context: vscode.ExtensionContext,
     getController: () => OCPCADController | undefined
 ): void {
+    const aiStudioProvider = new AiStudioViewProvider(getController, () => resolveCadStudioCli());
     context.subscriptions.push(
+        aiStudioProvider,
+        vscode.window.registerWebviewViewProvider(AI_STUDIO_VIEW_ID, aiStudioProvider, {
+            webviewOptions: { retainContextWhenHidden: true }
+        }),
         vscode.commands.registerCommand("ocpCadViewer.openStepFile", async (uri?: vscode.Uri) => {
             await openCadFileInViewer(uri, getController);
         }),
         vscode.commands.registerCommand("ocpCadViewer.copySelectionForAi", async () => {
             await copySelectionForAi(getController());
+        }),
+        vscode.commands.registerCommand("ocpCadViewer.openAiStudio", async () => {
+            await vscode.commands.executeCommand(`${AI_STUDIO_VIEW_ID}.focus`);
         }),
         vscode.window.registerCustomEditorProvider(
             STEP_VIEW_TYPE,

@@ -58,7 +58,18 @@ interface Message {
     data: string | undefined;
 }
 
+export interface SelectionContext {
+    activeFile?: string;
+    selectedShapeIDs: string[];
+    selectedText: string;
+    port: number;
+}
+
 export class OCPCADController {
+    private static readonly contextEmitter = new vscode.EventEmitter<SelectionContext>();
+    public static readonly onDidChangeContext: vscode.Event<SelectionContext> =
+        OCPCADController.contextEmitter.event;
+
     server: Server | undefined;
     wss: WebSocketServer | undefined;
     pythonListener: WebSocket | undefined;
@@ -79,6 +90,7 @@ export class OCPCADController {
     private webviewReadyResolve: (() => void) | undefined;
     private webviewReadyPromise: Promise<void>;
     private backendHasRegistered = false;
+    private lastContextKey = "";
     // The settings the open viewer was started with or last sent, so that a
     // change of the settings sends only what changed: sending all of them would
     // undo what the user changed at the viewer's toolbar.
@@ -113,15 +125,24 @@ export class OCPCADController {
     }
 
     public setActiveFile(filePath: string | undefined): void {
+        if (this.activeFile === filePath) {
+            return;
+        }
         this.activeFile = filePath;
+        this.emitContextIfChanged();
     }
 
-    public getSelectionContext(): {
-        activeFile?: string;
-        selectedShapeIDs: string[];
-        selectedText: string;
-        port: number;
-    } {
+    private emitContextIfChanged(): void {
+        const ctx = this.getSelectionContext();
+        const key = JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs, ctx.selectedText]);
+        if (key === this.lastContextKey) {
+            return;
+        }
+        this.lastContextKey = key;
+        OCPCADController.contextEmitter.fire(ctx);
+    }
+
+    public getSelectionContext(): SelectionContext {
         const text =
             typeof this.viewer_message?.text === "object" && this.viewer_message.text !== null
                 ? this.viewer_message.text
@@ -277,6 +298,7 @@ export class OCPCADController {
                         const msg = message;
                         if (msg.command === "status") {
                             this.viewer_message = message;
+                            this.emitContextIfChanged();
                         } else if (msg.command === "log") {
                             output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
                         } else if (msg.command === "started") {
@@ -361,10 +383,11 @@ export class OCPCADController {
                             } else if (cmd.type === "set_relative_time") {
                                 this.view?.postMessage(JSON.stringify(cmd));
                             } else if (cmd.type === "set_active_file") {
-                                this.activeFile =
+                                this.setActiveFile(
                                     typeof cmd.path === "string" && cmd.path.trim()
                                         ? cmd.path
-                                        : undefined;
+                                        : undefined
+                                );
                                 socket.send(JSON.stringify({ ok: true }));
                             }
                         } else if (messageType === "D") {
