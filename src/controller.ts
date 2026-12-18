@@ -101,6 +101,8 @@ export class OCPCADController {
     activeFile: string | undefined = undefined;
     private cadStudioModel: CadStudioModel | undefined = undefined;
     private selection = new SelectionTracker();
+    /** The newest model was too large to receive: the picture is an older one, whatever file is named next. */
+    private modelRefused = false;
     splash: boolean = true;
     private webviewReady = false;
     private webviewReadyResolve: (() => void) | undefined;
@@ -153,6 +155,7 @@ export class OCPCADController {
      * it: the file, the numbering and the selected IDs all belonged to the model before it.
      */
     public onModelMessage(data: string): void {
+        this.modelRefused = false;
         this.activeFile = undefined;
         this.cadStudioModel = undefined;
         this.selection.newModel(isModel(data));
@@ -160,9 +163,26 @@ export class OCPCADController {
         this.emitContextIfChanged();
     }
 
+    /** A connection failed. A message above `maxPayload` was a model that now never reaches the page. */
+    public onConnectionError(error: Error & { code?: string }): void {
+        output.error(`OCPCADController.connection: ${error.message}`);
+        if (error.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
+            return;
+        }
+        this.modelRefused = true;
+        this.activeFile = undefined;
+        this.cadStudioModel = undefined;
+        this.selection.newModel(false);
+        this.emitContextIfChanged();
+        vscode.window.showErrorMessage(
+            "OCP CAD Viewer: the model is too large (limit 256 MB) and is not shown. The view still has the model before it."
+        );
+    }
+
     /** The page was loaded (again): it shows the logo, and counts models and clicks from 1. */
     public onPageStarted(): void {
         this.selection = new SelectionTracker();
+        this.modelRefused = false;
         this.activeFile = undefined;
         this.cadStudioModel = undefined;
         this.emitContextIfChanged();
@@ -175,8 +195,12 @@ export class OCPCADController {
         this.emitContextIfChanged();
     }
 
-    /** `set_active_file` from Python: the file of the model just shown, and from cad-studio also its state. */
-    public onSetActiveFile(cmd: Record<string, any>): void {
+    /** `set_active_file` from Python: the file of the model just shown, and from cad-studio also its state.
+     *  False: refused, the model of this file never arrived. */
+    public onSetActiveFile(cmd: Record<string, any>): boolean {
+        if (this.modelRefused) {
+            return false;
+        }
         const path = typeof cmd.path === "string" && cmd.path.trim() ? cmd.path : undefined;
         this.cadStudioModel =
             path !== undefined &&
@@ -187,6 +211,7 @@ export class OCPCADController {
                 : undefined;
         this.activeFile = path;
         this.emitContextIfChanged();
+        return true;
     }
 
     /** The reply to Python's `status`: what the viewer reported, and what is known about the shown file. */
@@ -430,11 +455,8 @@ export class OCPCADController {
             wss.on("connection", (socket) => {
                 // output.info("OCPCADController.connection: Client connected");
 
-                // Without a listener an error (a model above maxPayload) would end the extension host.
-                socket.on("error", (error) => {
-                    output.error(`OCPCADController.connection: ${error.message}`);
-                    vscode.window.showErrorMessage(`OCP CAD Viewer: the model was not received: ${error.message}`);
-                });
+                // Without a listener an error would end the extension host.
+                socket.on("error", (error) => this.onConnectionError(error));
 
                 socket.on("message", (message) => {
                     try {
@@ -453,8 +475,10 @@ export class OCPCADController {
                             } else if (cmd.type === "set_relative_time") {
                                 this.view?.postMessage(JSON.stringify(cmd));
                             } else if (cmd.type === "set_active_file") {
-                                this.onSetActiveFile(cmd);
-                                socket.send(JSON.stringify({ ok: true }));
+                                const ok = this.onSetActiveFile(cmd);
+                                socket.send(
+                                    JSON.stringify(ok ? { ok } : { ok, error: "the model was too large and is not shown" })
+                                );
                             }
                         } else if (messageType === "D") {
                             output.debug("OCPCADController.messages: Received a new model");

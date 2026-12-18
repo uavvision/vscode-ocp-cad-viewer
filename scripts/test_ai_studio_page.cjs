@@ -154,6 +154,7 @@ cat "$f"
     vscodeFake.env.clipboard = { writeText: async (t) => (clip = t) };
     vscodeFake.env.openExternal = async () => true;
     vscodeFake.window.showInformationMessage = () => {};
+    vscodeFake.window.showErrorMessage = () => {};
     vscodeFake.extensions.getExtension = () => ({});
     await settle();
 
@@ -335,7 +336,7 @@ cat "$f"
     const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
     assert.ok(/Received a new model[\s\S]{0,600}this\.onModelMessage\(data\)/.test(src));
     assert.ok(/"started"[\s\S]{0,60}this\.onPageStarted\(\)/.test(src));
-    assert.ok(/socket\.on\("error"/.test(src), "an error of one connection must not end the extension host");
+    assert.ok(/socket\.on\("error"[\s\S]{0,40}this\.onConnectionError\(error\)/.test(src), "an error of one connection must not end the extension host");
     assert.ok(/set_active_file"[\s\S]{0,100}this\.onSetActiveFile\(cmd\)/.test(src));
 
     // 15. The engine is told the numbering and the state of the model on screen, if cad-studio pushed it.
@@ -364,6 +365,7 @@ cat "$f"
     const sub = OCPCADController.onDidChangeContext((x) => status.push(x));
     const MODEL = JSON.stringify({ type: "data", data: { shapes: { parts: [{}] } }, config: {} });
     c.onPageStarted();
+    c.onStatusMessage({ command: "status", text: { model_seq: 0 } });
     for (let i = 0; i < 4; i++) c.onModelMessage(MODEL);
     c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abc" });
     const page = (text) => c.onStatusMessage({ command: "status", text });
@@ -430,11 +432,28 @@ cat "$f"
     c.onSetActiveFile({ path: "/r.yaml", python_enumeration: true, state: "s" });
     c.onPageStarted();
     assert.ok(!("cadStudioModel" in c.statusReply().text) && !("activeFile" in c.statusReply().text), "a reloaded page shows the logo");
+    c.onModelMessage(MODEL); // lost: the page has not reported anything yet, so it may not listen
     c.onModelMessage(MODEL);
+    page({ model_seq: 1 });
     page({ lastPick: { component: "/First" }, pick_seq: 1, model_seq: 1 });
-    assert.deepStrictEqual(sel(), ["/First"], "a reloaded page counts from 1");
+    assert.deepStrictEqual(sel(), ["/First"], "a reloaded page counts from 1, and a lost model is not waited for");
+    const animation = JSON.stringify({ data: [" ".repeat(1024 * 1024)], type: "animation", config: { speed: 1 } });
+    c.onModelMessage(animation);
+    page({ lastPick: { component: "/Moving" }, pick_seq: 2, model_seq: 1 });
+    assert.deepStrictEqual(sel(), ["/Moving"], "a large animation is not a model");
+    // A model too large to receive: the picture stays the old one, so the file named next is not its file.
+    c.onSetActiveFile({ path: "/f.yaml", python_enumeration: true, state: "f" });
+    c.onConnectionError(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
+    assert.strictEqual(c.statusReply().text.activeFile, "/f.yaml", "another broken connection changes nothing");
+    c.onConnectionError(Object.assign(new Error("Max payload size exceeded"), { code: "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" }));
+    assert.deepStrictEqual(sel(), []);
+    assert.strictEqual(c.onSetActiveFile({ path: "/g.yaml", python_enumeration: true, state: "g" }), false);
+    assert.ok(!("cadStudioModel" in c.statusReply().text) && !("activeFile" in c.statusReply().text), "the refused file is not on screen");
     c.onModelMessage(MODEL);
-    for (const bad of [null, "x", { selected: 3, selection_seq: 7 }, { lastPick: null, pick_seq: 3 }, { selected: { "/X/faces": 1 }, selection_seq: 8 }]) {
+    assert.strictEqual(c.onSetActiveFile({ path: "/g.yaml", python_enumeration: true, state: "g" }), true, "the next model ends the refusal");
+    page({ model_seq: 2 });
+    c.onModelMessage(MODEL);
+    for (const bad of [null, "x", { selected: 3, selection_seq: 7 }, { lastPick: null, pick_seq: 30 }, { selected: { "/X/faces": 1 }, selection_seq: 8 }]) {
         page(bad);
         assert.deepStrictEqual(sel(), []);
     }

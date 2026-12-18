@@ -37,11 +37,13 @@ export function selectedIds(selected: unknown): string[] {
 }
 
 const SMALL_MESSAGE = 1024 * 1024;
+const TAIL = 64 * 1024;
 
 /** Does the page count this message as a model? The same rule as its own (ocp-viewer-core `page.js`). */
 export function isModel(data: string): boolean {
     if (data.length > SMALL_MESSAGE) {
-        return true; // only geometry is that large, and parsing it would block the extension host
+        // Parsing it would block the extension host. The sender writes the type after the data, near the end.
+        return !/"type"\s*:\s*"animation"/.test(data.slice(-TAIL));
     }
     try {
         const message = JSON.parse(data);
@@ -60,6 +62,8 @@ export class SelectionTracker {
     private pickSeq: unknown;
     private drawnModel: unknown;
     private sentModels = 0;
+    /** The page has reported something. A model sent before that may be lost, and a lost one must not be waited for. */
+    private listening = false;
 
     get ids(): string[] {
         return [...this.current];
@@ -71,7 +75,7 @@ export class SelectionTracker {
 
     /** A model message goes to the page. `counted`: the page will count it, see `isModel`. */
     public newModel(counted = true): void {
-        this.sentModels += counted ? 1 : 0;
+        this.sentModels += counted && this.listening ? 1 : 0;
         this.set([], "", false);
     }
 
@@ -80,6 +84,7 @@ export class SelectionTracker {
         if (!isRecord(text)) {
             return;
         }
+        this.listening = true;
         const newSelection = text.selection_seq !== undefined && text.selection_seq !== this.selectionSeq;
         const newPick = text.pick_seq !== undefined && text.pick_seq !== this.pickSeq;
         this.selectionSeq = text.selection_seq ?? this.selectionSeq;
