@@ -102,6 +102,12 @@ export function contextKey(ctx: SelectionContext): string {
     return JSON.stringify([ctx.activeFile ?? "", ctx.selectedShapeIDs]);
 }
 
+function pythonEnumerationSetting(): boolean {
+    return vscode.workspace
+        .getConfiguration("OcpCadViewer.render")
+        .get<boolean>("python_enumeration", true);
+}
+
 export function isAllowedExternalUrl(raw: string): boolean {
     try {
         const parsed = new URL(raw.trim());
@@ -114,6 +120,8 @@ export function isAllowedExternalUrl(raw: string): boolean {
 export class AiStudioViewProvider implements vscode.WebviewViewProvider {
     private view: vscode.WebviewView | undefined;
     private readonly disposables: vscode.Disposable[] = [];
+    /** How the shown model numbers repeated names; a later change of the setting does not rename it. */
+    private shownEnumeration = pythonEnumerationSetting();
 
     constructor(
         private readonly getController: () => OCPCADController | undefined,
@@ -185,6 +193,7 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
 
     /** A new model arrived: the review and a running inspection are about an older one. */
     private onNewModel(): void {
+        this.shownEnumeration = pythonEnumerationSetting();
         const had = this.review !== undefined || this.running;
         this.inspectSeq++;
         this.running = false;
@@ -241,6 +250,8 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
         const args = ["review", ctx.activeFile];
         if (ctx.selectedShapeIDs.length > 0) {
             args.push("--part", ctx.selectedShapeIDs[0]);
+            // Screw(1) is the second or the first repeated part, depending on this.
+            args.push("--python-enumeration", this.shownEnumeration ? "on" : "off");
         }
         // Only the answer to the latest click, for the file and selection still current, may reach the panel.
         const seq = ++this.inspectSeq;

@@ -61,6 +61,7 @@ async function main() {
         cli,
         `#!/bin/sh
 if [ "$1" = "catalog" ]; then echo "[]"; exit 0; fi
+echo "$*" > "${dir}/last_args"
 f="${dir}/\${4#/}.json"
 [ -f "${dir}/\${4#/}.delay" ] && sleep "$(cat "${dir}/\${4#/}.delay")"
 [ -f "$f" ] || { echo "no such part" >&2; exit 1; }
@@ -333,6 +334,24 @@ cat "$f"
     // 14. The controller tells the panel when a new model arrives (source check: the socket is not run here).
     const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
     assert.ok(/Received a new model[\s\S]{0,600}OCPCADController\.modelEmitter\.fire\(\)/.test(src));
+
+    // 15. The engine is told how the SHOWN model numbers repeated names: Screw(1) is another part otherwise.
+    const lastArgs = () => fs.readFileSync(path.join(dir, "last_args"), "utf8").trim();
+    const getConfiguration = vscodeFake.workspace.getConfiguration;
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("--part /A --python-enumeration on"), lastArgs());
+    vscodeFake.workspace.getConfiguration = (section) => ({
+        get: (k, def) => (section === "OcpCadViewer.render" && k === "python_enumeration" ? false : def)
+    });
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("on"), "the model on screen keeps its names when the setting changes");
+    OCPCADController.modelEmitter.fire();
+    await click("btnInspect");
+    assert.ok(lastArgs().endsWith("off"), lastArgs());
+    setCtx([]);
+    await click("btnInspect");
+    assert.ok(!lastArgs().includes("--p"), "a whole-file review has no part and no numbering: " + lastArgs());
+    vscodeFake.workspace.getConfiguration = getConfiguration;
 
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("aiStudio page tests passed");
