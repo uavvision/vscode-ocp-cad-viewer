@@ -6,6 +6,7 @@
    - `lastPick`, a double-click on a part, face or tree label, with the counter `pick_seq`;
    - `selectedShapeIDs`, the measuring tools: IDs and a trailing boolean (the shift key), only in the one message.
    The first two come again with every later message (a camera move too), so only a moved counter is a new click.
+   `model_seq` counts the models the page has drawn: with several models on their way, a click can be on an older one.
 */
 
 const COMPONENT = /^(.*)\/(faces|edges|vertices|solids)\/\2_\d+$/;
@@ -35,14 +36,30 @@ export function selectedIds(selected: unknown): string[] {
     return [...new Set(ids)];
 }
 
+const SMALL_MESSAGE = 1024 * 1024;
+
+/** Does the page count this message as a model? The same rule as its own (ocp-viewer-core `page.js`). */
+export function isModel(data: string): boolean {
+    if (data.length > SMALL_MESSAGE) {
+        return true; // only geometry is that large, and parsing it would block the extension host
+    }
+    try {
+        const message = JSON.parse(data);
+        return message?.type === "data" && message?.data?.shapes?.parts?.length > 0;
+    } catch {
+        return false;
+    }
+}
+
+/** Belongs to one page: make a new one when the page starts again, as its counters do. */
 export class SelectionTracker {
     private current: string[] = [];
     private currentText = "";
     private measuring = false;
     private selectionSeq: unknown;
     private pickSeq: unknown;
-    private modelSeq: unknown;
-    private staleModelSeq: unknown;
+    private drawnModel: unknown;
+    private sentModels = 0;
 
     get ids(): string[] {
         return [...this.current];
@@ -52,9 +69,9 @@ export class SelectionTracker {
         return this.currentText;
     }
 
-    /** A new model was sent to the page: clicks reported until the page has drawn it belong to the one before. */
-    public newModel(): void {
-        this.staleModelSeq = this.modelSeq;
+    /** A model message goes to the page. `counted`: the page will count it, see `isModel`. */
+    public newModel(counted = true): void {
+        this.sentModels += counted ? 1 : 0;
         this.set([], "", false);
     }
 
@@ -67,13 +84,15 @@ export class SelectionTracker {
         const newPick = text.pick_seq !== undefined && text.pick_seq !== this.pickSeq;
         this.selectionSeq = text.selection_seq ?? this.selectionSeq;
         this.pickSeq = text.pick_seq ?? this.pickSeq;
-        if (text.model_seq !== undefined) {
-            this.modelSeq = text.model_seq;
-            if (this.staleModelSeq !== undefined && text.model_seq === this.staleModelSeq) {
-                return;
-            }
-            this.staleModelSeq = undefined;
+        if (text.model_seq !== this.drawnModel) {
+            this.drawnModel = text.model_seq;
+            this.set([], "", false);
         }
+        const drawn = typeof text.model_seq === "number" ? text.model_seq : 0;
+        if (drawn < this.sentModels) {
+            return; // the picture is older than the newest model, and so is a click on it
+        }
+        this.sentModels = drawn;
 
         if (Array.isArray(text.selectedShapeIDs)) {
             const ids = text.selectedShapeIDs.filter((id): id is string => typeof id === "string");

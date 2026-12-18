@@ -333,8 +333,9 @@ cat "$f"
 
     // 14. The controller tells the panel when a new model arrives (source check: the socket is not run here).
     const src = fs.readFileSync(path.join(out, "controller.js"), "utf8");
-    assert.ok(/Received a new model[\s\S]{0,600}this\.onModelMessage\(\)/.test(src));
-    assert.ok(/"started"[\s\S]{0,60}this\.selection = new /.test(src), "a new page counts its clicks from 1");
+    assert.ok(/Received a new model[\s\S]{0,600}this\.onModelMessage\(data\)/.test(src));
+    assert.ok(/"started"[\s\S]{0,60}this\.onPageStarted\(\)/.test(src));
+    assert.ok(/socket\.on\("error"/.test(src), "an error of one connection must not end the extension host");
     assert.ok(/set_active_file"[\s\S]{0,100}this\.onSetActiveFile\(cmd\)/.test(src));
 
     // 15. The engine is told the numbering and the state of the model on screen, if cad-studio pushed it.
@@ -361,6 +362,10 @@ cat "$f"
     const status = [];
     const c = new OCPCADController({}, 3939, {}, {});
     const sub = OCPCADController.onDidChangeContext((x) => status.push(x));
+    const MODEL = JSON.stringify({ type: "data", data: { shapes: { parts: [{}] } }, config: {} });
+    c.onPageStarted();
+    for (let i = 0; i < 4; i++) c.onModelMessage(MODEL);
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abc" });
     const page = (text) => c.onStatusMessage({ command: "status", text });
     page({ selected: { "/X/faces": [1] }, selection_seq: 1, selectedText: "1", zoom: 2, model_seq: 4 });
     assert.deepStrictEqual(c.statusReply().text.selectedShapeIDs, ["/X/faces/faces_1"]);
@@ -372,7 +377,7 @@ cat "$f"
     const events = status.length;
     c.onSetActiveFile({ path: "/r.yaml", python_enumeration: false, state: "abd" });
     assert.strictEqual(status.length, events + 1, "another state of the same file is a change");
-    c.onModelMessage();
+    c.onModelMessage(MODEL);
     const after = c.statusReply();
     assert.ok(!("cadStudioModel" in after.text) && !("activeFile" in after.text), JSON.stringify(after));
     assert.deepStrictEqual(after.text.selectedShapeIDs, [], "IDs of the model before are not a selection in this one");
@@ -403,6 +408,32 @@ cat "$f"
     page({ selected: { "/X/faces": [9] }, selection_seq: 5, model_seq: 5 });
     page({ selected: {}, selection_seq: 6, model_seq: 5 });
     assert.deepStrictEqual(sel(), [], "Escape clears");
+    // Two models on their way: a click on the first is not one on the second, and does not stay.
+    c.onModelMessage(MODEL);
+    c.onModelMessage(MODEL);
+    page({ lastPick: { component: "/Old" }, pick_seq: 10, selection_seq: 6, model_seq: 5 });
+    page({ lastPick: { component: "/Between" }, pick_seq: 11, selection_seq: 6, model_seq: 6 });
+    assert.deepStrictEqual(sel(), []);
+    page({ lastPick: { component: "/Between" }, pick_seq: 11, selection_seq: 6, model_seq: 7 });
+    assert.deepStrictEqual(sel(), [], "the click on the model between does not come back");
+    page({ lastPick: { component: "/New" }, pick_seq: 12, selection_seq: 6, model_seq: 7 });
+    assert.deepStrictEqual(sel(), ["/New"]);
+    page({ pick_seq: 12, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), [], "a model that was not counted here still ends the selection");
+    // A message the page does not count (clear, nothing to show) must not make every later click look old.
+    for (const other of ['{"type":"clear"}', '{"type":"data","data":{"shapes":{"parts":[]}}}', "{broken"]) c.onModelMessage(other);
+    page({ lastPick: { component: "/After" }, pick_seq: 13, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), ["/After"]);
+    c.onModelMessage(" ".repeat(1024 * 1024 + 1));
+    page({ lastPick: { component: "/Big" }, pick_seq: 14, selection_seq: 6, model_seq: 8 });
+    assert.deepStrictEqual(sel(), [], "a large message is a model");
+    c.onSetActiveFile({ path: "/r.yaml", python_enumeration: true, state: "s" });
+    c.onPageStarted();
+    assert.ok(!("cadStudioModel" in c.statusReply().text) && !("activeFile" in c.statusReply().text), "a reloaded page shows the logo");
+    c.onModelMessage(MODEL);
+    page({ lastPick: { component: "/First" }, pick_seq: 1, model_seq: 1 });
+    assert.deepStrictEqual(sel(), ["/First"], "a reloaded page counts from 1");
+    c.onModelMessage(MODEL);
     for (const bad of [null, "x", { selected: 3, selection_seq: 7 }, { lastPick: null, pick_seq: 3 }, { selected: { "/X/faces": 1 }, selection_seq: 8 }]) {
         page(bad);
         assert.deepStrictEqual(sel(), []);

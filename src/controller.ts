@@ -26,7 +26,7 @@ import { StatusManagerProvider } from "./statusManager";
 import { getPythonPath, getTempFolder } from "./utils";
 import { removeState, getConfig } from "./state";
 import { getAutomationShellConfig } from "./system/shell";
-import { SelectionTracker } from "./viewerSelection";
+import { isModel, SelectionTracker } from "./viewerSelection";
 
 /**
  * The modifier keys for the platform VS Code runs on - where the keys are
@@ -152,11 +152,19 @@ export class OCPCADController {
      * A new model arrived. Until its sender says which file it is (`set_active_file`), nothing is known about
      * it: the file, the numbering and the selected IDs all belonged to the model before it.
      */
-    public onModelMessage(): void {
+    public onModelMessage(data: string): void {
         this.activeFile = undefined;
         this.cadStudioModel = undefined;
-        this.selection.newModel();
+        this.selection.newModel(isModel(data));
         OCPCADController.modelEmitter.fire();
+        this.emitContextIfChanged();
+    }
+
+    /** The page was loaded (again): it shows the logo, and counts models and clicks from 1. */
+    public onPageStarted(): void {
+        this.selection = new SelectionTracker();
+        this.activeFile = undefined;
+        this.cadStudioModel = undefined;
         this.emitContextIfChanged();
     }
 
@@ -370,7 +378,7 @@ export class OCPCADController {
                         } else if (msg.command === "log") {
                             output.debug("Viewer.log: " + (msg.text ? msg.text : ""));
                         } else if (msg.command === "started") {
-                            this.selection = new SelectionTracker(); // a new page counts its clicks from 1
+                            this.onPageStarted();
                             this.logo();
                             this.webviewReady = true;
                             this.webviewReadyResolve?.();
@@ -422,6 +430,12 @@ export class OCPCADController {
             wss.on("connection", (socket) => {
                 // output.info("OCPCADController.connection: Client connected");
 
+                // Without a listener an error (a model above maxPayload) would end the extension host.
+                socket.on("error", (error) => {
+                    output.error(`OCPCADController.connection: ${error.message}`);
+                    vscode.window.showErrorMessage(`OCP CAD Viewer: the model was not received: ${error.message}`);
+                });
+
                 socket.on("message", (message) => {
                     try {
                         const raw_data = message.toString();
@@ -449,7 +463,7 @@ export class OCPCADController {
                             );
                             this.view?.postMessage(data);
                             output.debug("OCPCADController.messages: Posted model to view");
-                            this.onModelMessage();
+                            this.onModelMessage(data);
                             if (this.splash) {
                                 this.splash = false;
                             }
