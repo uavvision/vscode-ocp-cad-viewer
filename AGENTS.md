@@ -39,6 +39,15 @@ automatically by `Makefile` and `scripts/check.sh`.
   - `--full` additionally builds and verifies the `.vsix` package via `./node_modules/.bin/vsce package --yarn`.
   - Runs from `.githooks/pre-commit` (`git config core.hooksPath .githooks`) and from the Claude Code `Stop` hook
     (`.claude/settings.json`).
+- `scripts/viewer_contract.json`, `scripts/test_contract.cjs` — The one agreement with cad-studio (the engine): the
+  `set_active_file` command and its two replies, the status with `cadStudioModel`, the panel's CLI calls, a review bundle
+  and the MCP tool names its prompts use. The unit step runs the file against the real command server (a WebSocket), the
+  controller, the panel with a recording CLI, the review view and the prompt text. The engine keeps the same bytes in
+  `tests/contract/viewer_contract.json`; change both together. The test compares the two copies when the engine's checkout
+  is present: a worktree `vscode-ocp-cad-viewer-worktrees/<item>` with `cad-studio-worktrees/<item>` (the same item name),
+  a main checkout with the engine's main checkout next to it; otherwise the comparison is skipped, never failed. Once both sides hold the file, a contract change
+  turns the gate of the side merged first red until the other side is merged. Not
+  covered: how Python's `ocp_vscode` unwraps the status reply, and the replies of `catalog list` and `marketplace fetch`.
 - Keep `src/version.ts`, `package.json`, `pyproject.toml`, and `ocp_vscode/__init__.py` major.minor versions aligned
   (`extension.ts` checks `ocp_vscode` against `src/version.ts`).
 

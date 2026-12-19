@@ -1,0 +1,110 @@
+{
+  "about": "The one agreement between cad-studio (engine) and the OCP viewer fork. The same bytes live in cad-studio tests/contract/viewer_contract.json and in vscode-ocp-cad-viewer scripts/viewer_contract.json. Each repository's gate runs this file against its own real code: tests/test_viewer_contract.py here, scripts/test_contract.cjs there. Change a field on one side only and that side's gate fails; change the file and both gates must be changed together (they compare the two copies when both checkouts are present).",
+  "set_active_file": {
+    "command": {
+      "type": "set_active_file",
+      "path": "/work/bay.assembly.yaml",
+      "python_enumeration": true,
+      "state": "4f2a9c-on"
+    },
+    "reply_ok": {"ok": true},
+    "reply_refused": {"ok": false, "error": "a message above the size limit was not received"}
+  },
+  "status": {
+    "command": "status",
+    "text": {
+      "activeFile": "/work/bay.assembly.yaml",
+      "selectedShapeIDs": ["/Bay/Screw(0)/faces/faces_1"],
+      "selectedText": "1",
+      "cadStudioModel": {
+        "path": "/work/bay.assembly.yaml",
+        "pythonEnumeration": true,
+        "state": "4f2a9c-on"
+      }
+    }
+  },
+  "panel": {
+    "context": {
+      "activeFile": "/work/bay.assembly.yaml",
+      "selectedShapeIDs": ["/Bay/Screw(0)"],
+      "cadStudioModel": {
+        "path": "/work/bay.assembly.yaml",
+        "pythonEnumeration": true,
+        "state": "4f2a9c-on"
+      }
+    },
+    "note_comment": "check the gap",
+    "note_ref_url": "https://shop.example/screw",
+    "fetch_url": "https://shop.example/camera"
+  },
+  "cli_calls": {
+    "catalog_list": ["catalog", "list"],
+    "review_file": ["review", "/work/bay.assembly.yaml"],
+    "review_part": [
+      "review", "/work/bay.assembly.yaml", "--part", "/Bay/Screw(0)",
+      "--python-enumeration", "on", "--view-state", "4f2a9c-on"
+    ],
+    "note_add": [
+      "note", "add", "/work/bay.assembly.yaml", "--target", "/Bay/Screw(0)",
+      "--comment", "check the gap",
+      "--python-enumeration", "on", "--view-state", "4f2a9c-on",
+      "--ref-url", "https://shop.example/screw"
+    ],
+    "marketplace_fetch": ["marketplace", "fetch", "https://shop.example/camera"],
+    "bom_markdown": ["bom", "/work/bay.assembly.yaml", "--format", "markdown"]
+  },
+  "cli_replies": {
+    "note_add": {"id": "note-001"}
+  },
+  "review_bundle": {
+    "element": {
+      "summary": {"path": "/Bay/Screw", "bbox_size": [3.0, 3.0, 8.0], "face_count": 6},
+      "size": {
+        "own_axes_mm": [8.0, 3.0, 3.0],
+        "assembly_axes_mm": [3.0, 3.0, 8.0],
+        "volume_mm3": 56.5,
+        "mass_g": 0.4
+      },
+      "face": {"index": 1, "area_mm2": 9.0, "center": [0.0, 0.0, 8.0], "normal": [0.0, 0.0, 1.0]},
+      "origin": {"kind": "installed", "path": null, "instance_id": "screw_1"},
+      "grade": "library"
+    },
+    "installed_part": {
+      "catalog_part": {
+        "id": "screw-m3",
+        "name": "M3 screw",
+        "vendor": "Shop",
+        "mpn": "M3-8",
+        "url": "https://shop.example/screw",
+        "sources": [
+          {
+            "marketplace": "shop",
+            "url": "https://shop.example/p/screw-m3",
+            "datasheet_url": "https://shop.example/screw.pdf",
+            "cad_url": "https://shop.example/screw.step"
+          }
+        ]
+      }
+    },
+    "checks": {"status": "ok", "reason": "measured", "pairs_checked": 4, "pairs_unknown": 0},
+    "review_notes": []
+  },
+  "mcp_tools_in_prompts": [
+    "add_review_note",
+    "check_assembly_clearances",
+    "compare_proposals",
+    "fetch_marketplace_part",
+    "get_bom_summary",
+    "ingest_marketplace_component",
+    "inspect_part",
+    "move_part",
+    "place_marketplace_part",
+    "place_part",
+    "replace_part",
+    "replace_with_marketplace_part",
+    "resolve_ids",
+    "review_selected_element",
+    "search_catalog"
+  ],
+  "mcp_arguments_in_prompts": {"resolve_ids": ["view_state"]}
+}
