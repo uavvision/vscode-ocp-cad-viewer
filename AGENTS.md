@@ -45,7 +45,8 @@ automatically by `Makefile` and `scripts/check.sh`.
   controller, the panel with a recording CLI, the review view and the prompt text. The engine keeps the same bytes in
   `tests/contract/viewer_contract.json`; change both together. The test compares the two copies when the engine's checkout
   is present: a worktree `vscode-ocp-cad-viewer-worktrees/<item>` with `cad-studio-worktrees/<item>` (the same item name),
-  a main checkout with the engine's main checkout next to it; otherwise the comparison is skipped, never failed. Not
+  a main checkout with the engine's main checkout next to it; otherwise the comparison is skipped, never failed. Once both sides hold the file, a contract change
+  turns the gate of the side merged first red until the other side is merged. Not
   covered: how Python's `ocp_vscode` unwraps the status reply, and the replies of `catalog list` and `marketplace fetch`.
 - Keep `src/version.ts`, `package.json`, `pyproject.toml`, and `ocp_vscode/__init__.py` major.minor versions aligned
   (`extension.ts` checks `ocp_vscode` against `src/version.ts`).

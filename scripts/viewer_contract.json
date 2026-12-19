@@ -14,8 +14,8 @@
     "command": "status",
     "text": {
       "activeFile": "/work/bay.assembly.yaml",
-      "selectedShapeIDs": [],
-      "selectedText": "",
+      "selectedShapeIDs": ["/Bay/Screw(0)/faces/faces_1"],
+      "selectedText": "1",
       "cadStudioModel": {
         "path": "/work/bay.assembly.yaml",
         "pythonEnumeration": true,
@@ -79,7 +79,7 @@
         "sources": [
           {
             "marketplace": "shop",
-            "url": "https://shop.example/screw",
+            "url": "https://shop.example/p/screw-m3",
             "datasheet_url": "https://shop.example/screw.pdf",
             "cad_url": "https://shop.example/screw.step"
           }

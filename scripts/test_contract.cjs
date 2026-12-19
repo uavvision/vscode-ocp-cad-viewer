@@ -21,7 +21,7 @@ const { getFake } = require("./fake_vscode.cjs");
 const out = path.join(__dirname, "..", "out");
 const { AiStudioViewProvider, buildAiPromptPacket } = require(path.join(out, "aiStudioPanel.js"));
 const { OCPCADController } = require(path.join(out, "controller.js"));
-const { describeReview } = require(path.join(out, "aiReviewView.js"));
+const { describeReview, summarizeReview } = require(path.join(out, "aiReviewView.js"));
 require(path.join(out, "output.js")).open();
 const vscodeFake = getFake();
 vscodeFake.window.showErrorMessage = () => {};
@@ -53,10 +53,15 @@ function freePort() {
     });
 }
 
-/** Sends `C:<json>` as Python does and returns the next reply. */
+/** Sends `C:<json>` as Python does and returns the next reply; no reply in 3 s is a failure, not a hang. */
 function ask(ws, payload) {
-    return new Promise((resolve) => {
-        ws.once("message", (m) => resolve(JSON.parse(m.toString())));
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            ws.removeListener("message", onMessage);
+            reject(new Error(`no reply to ${JSON.stringify(payload)}`));
+        }, 3000);
+        const onMessage = (m) => (clearTimeout(timer), resolve(JSON.parse(m.toString())));
+        ws.once("message", onMessage);
         ws.send("C:" + JSON.stringify(payload));
     });
 }
@@ -73,9 +78,24 @@ async function checkWire() {
     const { set_active_file: sa, status } = CONTRACT;
     const { c, ws, close } = await commandServer();
     try {
+        // A model on screen, then cad-studio says which file it is, then the user clicks a face on the page.
+        const model = JSON.stringify({ type: "data", data: { shapes: { parts: [{}] } }, config: {} });
+        c.onPageStarted();
+        c.onStatusMessage({ command: "status", text: { model_seq: 0 } });
+        c.onModelMessage(model);
         assert.deepStrictEqual(await ask(ws, sa.command), sa.reply_ok);
+        c.onStatusMessage({
+            command: "status",
+            text: { selected: { "/Bay/Screw(0)/faces": [1] }, selectedText: "1", selection_seq: 1, model_seq: 1 }
+        });
+        // A later camera message: the reply must give the selection from the controller, not the page's old message.
+        c.onStatusMessage({ command: "status", text: { zoom: 2, selection_seq: 1, model_seq: 1 } });
         const reply = await ask(ws, "status");
         assert.strictEqual(reply.command, status.command);
+        // The engine reads these four; each must be in the contract, and the contract's value must be what is replied.
+        assert.deepStrictEqual(Object.keys(status.text).sort(), ["activeFile", "cadStudioModel", "selectedShapeIDs", "selectedText"]);
+        assert.deepStrictEqual(status.text.selectedShapeIDs, ["/Bay/Screw(0)/faces/faces_1"]);
+        assert.strictEqual(status.text.selectedText, "1");
         for (const [key, value] of Object.entries(status.text)) {
             assert.deepStrictEqual(reply.text[key], value, `status.text.${key}`);
         }
@@ -123,12 +143,13 @@ async function checkCliCalls() {
         const { cli, calls, reset } = recordingCli(dir);
         const { panel, cli_calls: expected } = CONTRACT;
         const ctx = { ...panel.context, selectedText: "", port: 1 };
+        const posted = [];
         const provider = new AiStudioViewProvider(
             () => ({ isStarted: () => true, getSelectionContext: () => ({ ...ctx, selectedShapeIDs: [...ctx.selectedShapeIDs] }) }),
             () => cli
         );
         provider.resolveWebviewView({
-            webview: { options: {}, cspSource: "csp", onDidReceiveMessage: () => {}, postMessage: () => {} }
+            webview: { options: {}, cspSource: "csp", onDidReceiveMessage: () => {}, postMessage: (m) => posted.push(m) }
         });
         const run = async (message) => (reset(), await provider.handleMessage(message), calls());
 
@@ -139,6 +160,11 @@ async function checkCliCalls() {
         // The note, then the review that follows it.
         const pinned = await run({ cmd: "pinNote", payload: { prompt: panel.note_comment, componentRef: panel.note_ref_url } });
         assert.deepStrictEqual(pinned, [expected.note_add, expected.review_part]);
+        // The id in the engine's reply is what the user is told.
+        assert.ok(
+            posted.some((m) => m.type === "status" && m.message === "Pinned note-001 on /Bay/Screw(0)."),
+            JSON.stringify(posted.filter((m) => m.type === "status"))
+        );
         ctx.selectedShapeIDs = [];
         assert.deepStrictEqual(await run({ cmd: "inspectSelected" }), [expected.review_file]);
     } finally {
@@ -146,19 +172,53 @@ async function checkCliCalls() {
     }
 }
 
+const EXPECTED_VIEW = {
+    rows: [
+        { label: "Part", value: "/Bay/Screw", mono: true },
+        { label: "Size, own axes", value: "8.0 x 3.0 x 3.0 mm" },
+        { label: "Size, assembly axes", value: "3.0 x 3.0 x 8.0 mm" },
+        { label: "Volume", value: "57 mm3" },
+        { label: "Mass", value: "0.4 g" },
+        { label: "Grade", value: "library" },
+        { label: "Origin", value: "installed screw_1" },
+        { label: "Clicked face", value: "face 1; area 9.0 mm2; center 0.0 x 0.0 x 8.0; normal 0, 0, 1" },
+        { label: "Faces", value: "6" },
+        { label: "Catalog", value: "M3 screw (screw-m3)" }
+    ],
+    links: [
+        { label: "Product or shop page (Shop)", url: "https://shop.example/screw" },
+        { label: "Product or shop page (shop)", url: "https://shop.example/p/screw-m3" },
+        { label: "Datasheet", url: "https://shop.example/screw.pdf" },
+        { label: "CAD file", url: "https://shop.example/screw.step" }
+    ],
+    check: { level: "ok", text: "Checks OK: measured (4 pairs checked, 0 unknown)" },
+    notes: 0
+};
+
+// What the panel shows and says for the contract's bundle, whole and exact: a field the panel reads under another name
+// (or one the contract lost) changes a row, a link, the check line or the count.
 function checkBundle() {
-    const view = describeReview(CONTRACT.review_bundle);
-    const text = view.rows.map((r) => `${r.label}: ${r.value}`).join("\n");
-    assert.ok(!/not reported by the engine|unknown/.test(text), "the contract's bundle is fully read:\n" + text);
-    assert.deepStrictEqual(view.check.level, "ok", view.check.text);
-    const { element, installed_part: installed } = CONTRACT.review_bundle;
-    for (const want of [element.summary.path, element.origin.instance_id, element.grade, `face ${element.face.index}`, installed.catalog_part.id]) {
-        assert.ok(text.includes(want), `${want} in:\n${text}`);
-    }
-    const urls = view.links.map((l) => l.url);
-    for (const want of [installed.catalog_part.url, installed.catalog_part.sources[0].datasheet_url, installed.catalog_part.sources[0].cad_url]) {
-        assert.ok(urls.includes(want), `${want} is a link`);
-    }
+    const bundle = CONTRACT.review_bundle;
+    assert.deepStrictEqual(Object.keys(bundle.element.origin).sort(), ["instance_id", "kind", "path"]);
+    assert.ok(Array.isArray(bundle.review_notes), "the contract's bundle has its (empty) list of notes");
+    assert.deepStrictEqual(describeReview(bundle), EXPECTED_VIEW);
+    assert.deepStrictEqual(summarizeReview(bundle), {
+        part_path: "/Bay/Screw",
+        bbox_size: [3, 3, 8],
+        face_count: 6,
+        installed_part_id: "screw-m3",
+        checks_status: "ok"
+    });
+    // A part with no vendor is named by its mpn; a base part shows its path, an installed one its instance.
+    const noVendor = JSON.parse(JSON.stringify(bundle));
+    delete noVendor.installed_part.catalog_part.vendor;
+    assert.strictEqual(describeReview(noVendor).links[0].label, "Product or shop page (M3-8)");
+    const base = JSON.parse(JSON.stringify(bundle));
+    base.element.origin = { kind: "base", path: bundle.element.summary.path, instance_id: null };
+    assert.strictEqual(describeReview(base).rows.find((r) => r.label === "Origin").value, "base /Bay/Screw");
+    const withNote = JSON.parse(JSON.stringify(bundle));
+    withNote.review_notes = [{}];
+    assert.strictEqual(describeReview(withNote).notes, 1);
 }
 
 function checkToolNames() {
