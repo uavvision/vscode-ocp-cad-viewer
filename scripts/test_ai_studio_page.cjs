@@ -359,6 +359,28 @@ cat "$f"
     await click("btnInspect");
     assert.ok(!lastArgs().includes("--p"), "a whole-file review has no part and no numbering: " + lastArgs());
 
+    // 15b. A note needs a selected part: without one the engine is not called.
+    const recipeFile = path.join(dir, "r.assembly.yaml");
+    fs.writeFileSync(recipeFile, "name: r");
+    ctx.cadStudioModel = { path: recipeFile, pythonEnumeration: true, state: "s4" };
+    get("promptInput").value = "check the gap";
+    setCtx([], recipeFile);
+    fs.writeFileSync(path.join(dir, "last_args"), "not called");
+    await click("btnPinNote");
+    assert.ok(/select a part first/i.test(get("statusLine").textContent), get("statusLine").textContent);
+    assert.strictEqual(lastArgs(), "not called");
+    setCtx(["/A"], recipeFile);
+    put("--target", { id: "note-001" }); // the fake CLI answers by its 4th argument
+    const calls = [];
+    const run = provider.runCadStudioJson.bind(provider);
+    provider.runCadStudioJson = (args) => (calls.push(args.join(" ")), run(args));
+    await click("btnPinNote");
+    provider.runCadStudioJson = run;
+    assert.strictEqual(
+        calls[0],
+        `note add ${recipeFile} --target /A --comment check the gap --python-enumeration on --view-state s4`
+    );
+
     // 16. The controller: a new model forgets file, state and selection; set_active_file sets them.
     const status = [];
     const c = new OCPCADController({}, 3939, {}, {});
