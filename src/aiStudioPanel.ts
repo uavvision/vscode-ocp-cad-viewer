@@ -359,11 +359,14 @@ export class AiStudioViewProvider implements vscode.WebviewViewProvider {
             this.postMessage({ type: "status", message: "Enter a note or prompt first." });
             return;
         }
-        const target = ctx.selectedShapeIDs[0] || path.basename(ctx.activeFile);
-        const args = ["note", "add", ctx.activeFile, "--target", target, "--comment", comment];
-        if (ctx.selectedShapeIDs.length > 0) {
-            args.push(...shownModelArgs(ctx));
+        // A note belongs to a part; the engine knows no part by the name of the file.
+        const target = ctx.selectedShapeIDs[0];
+        if (!target) {
+            this.postMessage({ type: "status", message: "Select a part first, then pin the note." });
+            return;
         }
+        const args = ["note", "add", ctx.activeFile, "--target", target, "--comment", comment];
+        args.push(...shownModelArgs(ctx));
         const ref = String(payload?.componentRef ?? "").trim();
         if (ref && isAllowedExternalUrl(ref)) {
             args.push("--ref-url", ref);
